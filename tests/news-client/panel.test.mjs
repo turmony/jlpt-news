@@ -462,3 +462,98 @@ test('smart auto-scroll follows streaming at bottom and pauses when user scrolls
   await tick();
   assert.equal(body.scrollTop, 1100, 'resumes auto-scroll once user returns near bottom');
 });
+
+test('Kanzen-matched grammar shows compact book view and syncs forget/undo while unmatched grammar stays unchanged', async () => {
+  const analyzeStream = makeSSEStream();
+  const grammarCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/api/news/analyze')) return analyzeStream.response('a1');
+    const body = JSON.parse(init.body);
+    grammarCalls.push([u.replace('https://news.test', ''), body]);
+    if (u.endsWith('/api/news/grammar/states')) {
+      return new Response(JSON.stringify({
+        configured: true,
+        states: {'N2:1-01-2': {forget_count: 2, remember_count: 1, remember_streak: 0, last_action: 'forgot'}},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    if (u.endsWith('/api/news/grammar/forget')) {
+      return new Response(JSON.stringify({
+        key: 'N2:1-01-2',
+        state: {forget_count: 3, remember_count: 1, remember_streak: 0, last_action: 'forgot'},
+        undo: {key: 'N2:1-01-2', at: '2026-12-20T22:30:00+08:00'},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    if (u.endsWith('/api/news/grammar/undo')) {
+      return new Response(JSON.stringify({
+        key: 'N2:1-01-2',
+        state: {forget_count: 2, remember_count: 1, remember_streak: 0, last_action: 'forgot'},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    return new Response('{}', {status: 200});
+  };
+
+  selectSentence();
+  analyzeStream.push('grammar', {
+    form: '〜にあたり',
+    level: 'N2',
+    brief: '在……之际',
+    connection: '名・動辞書形 + に際して・にあたって',
+    usage: '表示在开幕之际',
+    confusable: '',
+    related: true,
+    source: 'kanzen',
+    kanzen: {
+      key: 'N2:1-01-2',
+      level: 'N2',
+      code: '1-01-2',
+      heading: '1-01-2 ～に際して・～にあたって',
+      forget_count: null,
+      sync_configured: true,
+    },
+  }, 1);
+  analyzeStream.push('grammar', {
+    form: '〜おそれがある',
+    level: 'N3',
+    brief: '有…的可能',
+    connection: '动辞书形+おそれがある',
+    usage: '本句可能发生坏事',
+    confusable: '〜かもしれない',
+    related: false,
+  }, 2);
+  analyzeStream.push('done', {analysis_text: '<analysis/>'}, 3);
+  analyzeStream.close();
+  await tick(40);
+
+  const items = layer.findAll(n => n.classList.contains('news-grammar-item'));
+  assert.equal(items.length, 2);
+
+  // Matched Kanzen item: shows book caption, compact 接续 + 本句用法, and hydrated 忘了 2 button.
+  const hitDetailPs = items[0].find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P');
+  assert.deepEqual(hitDetailPs.map(p => p.textContent), [
+    '新完全掌握 N2 · 1-01-2 ～に際して・～にあたって',
+    '接续：名・動辞書形 + に際して・にあたって',
+    '本句用法：表示在开幕之际',
+  ]);
+  const forgetBtn = items[0].find(n => n.classList.contains('news-grammar-forget'));
+  assert.ok(forgetBtn, 'forget button shown on matched Kanzen grammar');
+  assert.equal(forgetBtn.textContent, '忘了 2');
+
+  // Unmatched grammar item: zero forget buttons, keeps original 易混淆.
+  assert.equal(items[1].find(n => n.classList.contains('news-grammar-forget')), null);
+  const missDetailPs = items[1].find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P');
+  assert.equal(missDetailPs.length, 3);
+  assert.match(missDetailPs[2].textContent, /^易混淆：/);
+
+  // Click 忘了 -> updates to 已忘 ✕3 + 撤销, then click 撤销 -> restores 忘了 2.
+  forgetBtn.click();
+  await tick(40);
+  assert.equal(items[0].find(n => n.classList.contains('news-grammar-forgotten')).textContent, '已忘 ✕3');
+  const undoBtn = items[0].find(n => n.classList.contains('news-grammar-undo'));
+  assert.ok(undoBtn);
+
+  undoBtn.click();
+  await tick(40);
+  assert.equal(items[0].find(n => n.classList.contains('news-grammar-forget')).textContent, '忘了 2');
+  assert.deepEqual(grammarCalls.map(c => c[0]), ['/api/news/grammar/states', '/api/news/grammar/forget', '/api/news/grammar/undo']);
+});

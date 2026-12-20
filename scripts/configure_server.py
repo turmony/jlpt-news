@@ -43,6 +43,8 @@ if __name__ == '__main__':
     parser.add_argument('--codebuddy-api-key', help='CodeBuddy 网关 API Key；也可用环境变量 JLPT_CODEBUDDY_API_KEY，避免进入 shell 历史')
     parser.add_argument('--vocab-base-url', help='背词 PWA 地址，例如 https://vocab.turmony.site')
     parser.add_argument('--vocab-passcode', help='背词 PWA 访问口令；也可用环境变量 JLPT_VOCAB_PASSCODE，避免进入 shell 历史')
+    parser.add_argument('--grammar-base-url', help='新完全掌握语法同步网关地址，例如 https://jlpt.turmony.site')
+    parser.add_argument('--grammar-token', help='语法同步网关 Bearer Token；也可用环境变量 JLPT_GRAMMAR_TOKEN，避免进入 shell 历史')
     # parse_known_args + our own message: argparse would echo unknown arguments, which may be a mistyped key option.
     args, unknown = parser.parse_known_args()
     if unknown:
@@ -53,6 +55,7 @@ if __name__ == '__main__':
         parser.error('origin 必须是 HTTPS 网站来源')
     codebuddy_url = _validate_url(parser, args.codebuddy_base_url, 'codebuddy-base-url')
     vocab_url = _validate_url(parser, args.vocab_base_url, 'vocab-base-url')
+    grammar_url = _validate_url(parser, args.grammar_base_url, 'grammar-base-url')
     base = Path(args.base)
     state = base / 'state'
     config_path = state / 'config.json'
@@ -74,6 +77,7 @@ if __name__ == '__main__':
     )
     _apply_gateway(parser, existing, config, 'codebuddy', codebuddy_url, args.codebuddy_api_key, 'JLPT_CODEBUDDY_API_KEY', 'CodeBuddy 网关')
     _apply_gateway(parser, existing, config, 'vocab', vocab_url, args.vocab_passcode, 'JLPT_VOCAB_PASSCODE', '背词本', key_field='passcode')
+    _apply_gateway(parser, existing, config, 'grammar', grammar_url, args.grammar_token, 'JLPT_GRAMMAR_TOKEN', '语法同步', key_field='token')
     config_path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     config_path.chmod(0o600)
     print(f'Configuration saved to {config_path}; website password is in {state / "website-password"}')

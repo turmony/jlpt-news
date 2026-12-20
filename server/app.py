@@ -245,6 +245,12 @@ def create_server(app, address):
                     return self.reply(200, svc.vocab_forget(body()))
                 if path == '/vocab/undo' and post:
                     return self.reply(200, svc.vocab_undo(body()))
+                if path == '/grammar/states' and post:
+                    return self.reply(200, svc.grammar_states(body()))
+                if path == '/grammar/forget' and post:
+                    return self.reply(200, svc.grammar_forget(body()))
+                if path == '/grammar/undo' and post:
+                    return self.reply(200, svc.grammar_undo(body()))
                 if path == '/tokenize' and post:
                     return self.reply(200, svc.tokenize(body()))
                 if path == '/analyze' and post:

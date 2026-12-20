@@ -19,7 +19,7 @@
 // Layout (ui.css): a column floating over the right 35% of wide landscape screens, otherwise a bottom
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
-import {clientInfo, errorLine, progressLine, streamSSE} from './api.mjs';
+import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
 import {clearSelection} from './reader.mjs';
 
 export const MAX_ROUNDS = 6;
@@ -188,6 +188,16 @@ function paragraphFor(paragraph, sentence) {
   return paragraph.slice(start, start + MAX_PARAGRAPH);
 }
 
+function clientTzOffsetMin() {
+  const offset = -new Date().getTimezoneOffset();
+  return Number.isInteger(offset) ? offset : 480;
+}
+
+function grammarFailureInfo(error, path) {
+  if (error instanceof NewsFailure) return error.info;
+  return clientInfo(`脚本出错：${error?.message || error}`, path);
+}
+
 // A failure of the script's own code (streamSSE rejects when a handler throws).
 function scriptBug(error, path) {
   console.error(error);
@@ -236,12 +246,15 @@ export function mountPanel(layer, marker) {
   send.append(sendIcon(), stopIcon());
   composer.append(inputLabel, fieldWrap, send);
   form.append(composer);
-  root.append(head, body, form);
+  const grammarLive = node('div', 'news-sr-only');
+  grammarLive.setAttribute('aria-live', 'polite');
+  root.append(head, body, form, grammarLive);
   layer.append(root);
 
   let state = null;
   let analysisRun = 0;   // number of the current analysis stream
   let analyzing = null;  // its AbortController
+  let grammarSyncAbort = null; // AbortController for batch grammar state sync
   let askRun = 0;        // number of the current answer stream
   let asking = null;     // its AbortController
   let activeAsk = null;  // {question, round, reply, text, answer, slot, actions, stopTag}
@@ -324,19 +337,30 @@ export function mountPanel(layer, marker) {
     return block;
   }
 
-  function grammarItem(data) {
+  function announceGrammar(message) {
+    grammarLive.textContent = '';
+    grammarLive.textContent = message;
+  }
+
+  function grammarItem(data, run, kanzenMap) {
     const item = node('li', 'news-grammar-item');
     item.dataset.related = String(Boolean(data.related));
+    const kanzen = data.source === 'kanzen' && data.kanzen && data.kanzen.key ? data.kanzen : null;
+    if (kanzen) item.dataset.kanzen = kanzen.key;
     const line = node('div', 'news-grammar-line');
     const row = node('button', 'news-grammar-row');
     row.type = 'button';
     row.setAttribute('aria-expanded', 'false');
     const formText = node('span', 'news-grammar-form', data.form || '');
     formText.lang = 'ja';
-    row.append(formText, node('span', 'news-grammar-level', data.level || ''), node('span', 'news-grammar-brief', data.brief || ''));
+    const levelEl = node('span', kanzen ? 'news-grammar-level is-kanzen' : 'news-grammar-level', data.level || '');
+    if (kanzen) levelEl.title = `新完全掌握 ${kanzen.level} · ${kanzen.code}`;
+    row.append(formText, levelEl, node('span', 'news-grammar-brief', data.brief || ''));
     line.append(row);
+
     const detail = node('div', 'news-grammar-detail');
     detail.hidden = true;
+    if (kanzen && kanzen.heading) detail.append(node('p', 'news-grammar-source', `新完全掌握 ${kanzen.level} · ${kanzen.heading}`));
     if (data.connection) detail.append(node('p', '', `接续：${data.connection}`));
     if (data.usage) detail.append(node('p', '', `本句用法：${data.usage}`));
     if (data.confusable) detail.append(node('p', '', `易混淆：${data.confusable}`));
@@ -344,6 +368,109 @@ export function mountPanel(layer, marker) {
       detail.hidden = !detail.hidden;
       row.setAttribute('aria-expanded', String(!detail.hidden));
     });
+
+    if (kanzen && kanzen.sync_configured) {
+      const actions = node('span', 'news-grammar-actions');
+      const errSlot = node('div', 'news-grammar-sync-err');
+      errSlot.hidden = true;
+      const gState = {
+        key: kanzen.key,
+        count: typeof kanzen.forget_count === 'number' ? kanzen.forget_count : 0,
+        busy: false,
+        undo: null,
+        error: null,
+      };
+      const isLive = () => run === analysisRun && state !== null;
+
+      const renderActions = () => {
+        if (gState.undo) {
+          const badge = node('span', 'news-grammar-forgotten', `已忘 ✕${gState.count}`);
+          const undoBtn = node('button', 'news-grammar-undo', gState.busy ? '…' : '撤销');
+          undoBtn.type = 'button';
+          undoBtn.disabled = gState.busy;
+          undoBtn.setAttribute('aria-label', `撤销 ${data.form || kanzen.key} 遗忘标记`);
+          undoBtn.addEventListener('click', commitUndo);
+          actions.replaceChildren(badge, undoBtn);
+        } else {
+          const label = gState.busy ? '…' : (gState.count > 0 ? `忘了 ${gState.count}` : '忘了');
+          const btn = node('button', gState.count > 0 ? 'news-grammar-forget has-count' : 'news-grammar-forget', label);
+          btn.type = 'button';
+          btn.disabled = gState.busy;
+          btn.setAttribute('aria-label', `标记 ${data.form || kanzen.key} 忘了`);
+          btn.addEventListener('click', commitForget);
+          actions.replaceChildren(btn);
+        }
+        if (gState.error) {
+          errSlot.hidden = false;
+          errSlot.replaceChildren(errorLine(gState.error, () => (gState.undo ? commitUndo() : commitForget())));
+        } else {
+          errSlot.hidden = true;
+          errSlot.replaceChildren();
+        }
+      };
+
+      async function commitForget() {
+        if (!isLive() || gState.busy) return;
+        gState.busy = true;
+        gState.error = null;
+        renderActions();
+        try {
+          const res = await postJSON('/api/news/grammar/forget', {key: gState.key, tz_offset_min: clientTzOffsetMin()});
+          if (!isLive()) return;
+          gState.count = typeof res?.state?.forget_count === 'number' ? res.state.forget_count : (gState.count + 1);
+          gState.undo = res?.undo || null;
+          announceGrammar(`已标记 ${data.form || gState.key} 忘了，累计 ${gState.count} 次`);
+        } catch (error) {
+          if (!isLive()) return;
+          gState.error = grammarFailureInfo(error, '/api/news/grammar/forget');
+          announceGrammar(`标记忘了失败：${gState.error.reason}`);
+        } finally {
+          if (isLive()) {
+            gState.busy = false;
+            renderActions();
+          }
+        }
+      }
+
+      async function commitUndo() {
+        if (!isLive() || gState.busy || !gState.undo) return;
+        gState.busy = true;
+        gState.error = null;
+        renderActions();
+        try {
+          const res = await postJSON('/api/news/grammar/undo', gState.undo);
+          if (!isLive()) return;
+          gState.count = typeof res?.state?.forget_count === 'number' ? res.state.forget_count : Math.max(0, gState.count - 1);
+          gState.undo = null;
+          announceGrammar(`已撤销 ${data.form || gState.key} 的遗忘标记`);
+        } catch (error) {
+          if (!isLive()) return;
+          gState.error = grammarFailureInfo(error, '/api/news/grammar/undo');
+          announceGrammar(`撤销失败：${gState.error.reason}`);
+        } finally {
+          if (isLive()) {
+            gState.busy = false;
+            renderActions();
+          }
+        }
+      }
+
+      renderActions();
+      line.append(actions);
+      item.append(line, errSlot, detail);
+      if (kanzenMap) {
+        if (!kanzenMap.has(kanzen.key)) kanzenMap.set(kanzen.key, []);
+        kanzenMap.get(kanzen.key).push(st => {
+          if (gState.busy || gState.undo) return;
+          if (typeof st?.forget_count === 'number') {
+            gState.count = st.forget_count;
+            renderActions();
+          }
+        });
+      }
+      return item;
+    }
+
     item.append(line, detail);
     return item;
   }
@@ -356,10 +483,13 @@ export function mountPanel(layer, marker) {
 
   function analyze() {
     analyzing?.abort();
+    grammarSyncAbort?.abort();
+    grammarSyncAbort = null;
     stopAsking();
     const run = ++analysisRun;
     const controller = analyzing = new AbortController();
     const current = () => run === analysisRun && !controller.signal.aborted;
+    const kanzenMap = new Map();
     const {sentenceId, start, end} = state;
     state.analysisText = '';
     setAnalysis('running');
@@ -398,7 +528,7 @@ export function mountPanel(layer, marker) {
         translation.hidden = false;
       },
       grammar(data) {
-        const item = grammarItem(data);
+        const item = grammarItem(data, run, kanzenMap);
         // Related items lead, in their own arrival order.
         const firstOther = data.related ? list.querySelector('.news-grammar-item[data-related="false"]') : null;
         list.insertBefore(item, firstOther);
@@ -414,6 +544,18 @@ export function mountPanel(layer, marker) {
         status.replaceChildren();
         setAnalysis('done');
         analyzing = null;
+        if (kanzenMap.size > 0) {
+          const syncCtrl = grammarSyncAbort = new AbortController();
+          postJSON('/api/news/grammar/states', {keys: [...kanzenMap.keys()]}, {signal: syncCtrl.signal})
+            .then(res => {
+              if (syncCtrl.signal.aborted || run !== analysisRun || !res?.configured) return;
+              const statesObj = res.states || {};
+              for (const [k, updaters] of kanzenMap.entries()) {
+                for (const update of updaters) update(statesObj[k]);
+              }
+            })
+            .catch(() => {});
+        }
         sendQueued();
       },
       error(data) {
@@ -675,6 +817,8 @@ export function mountPanel(layer, marker) {
     analysisRun++;
     analyzing?.abort();
     analyzing = null;
+    grammarSyncAbort?.abort();
+    grammarSyncAbort = null;
     stopAsking();
     state = null;
     setAnalysis(null);

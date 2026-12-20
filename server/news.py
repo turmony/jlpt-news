@@ -15,6 +15,7 @@ import time
 
 from .llm import Hub, R_UNAVAILABLE
 from .news_errors import NewsError
+from .news_grammar import GrammarBridge
 from .news_jobs import ClientGone, JobBoard
 from .news_prompts import (
     ANALYSIS_TEMPLATE,
@@ -102,7 +103,7 @@ def _provider_entry(cfg):
 
 
 class NewsService:
-    def __init__(self, config, state, hub=None, vocab=None):
+    def __init__(self, config, state, hub=None, vocab=None, grammar=None):
         self.config = config
         self.store = NewsStore(state)
         self.store.cleanup()
@@ -114,6 +115,16 @@ class NewsService:
                 vcfg.get('base_url') or '',
                 vcfg.get('passcode') or vcfg.get('api_key') or '',
                 state,
+            )
+        if grammar is not None:
+            self.grammar = grammar
+        else:
+            gcfg = config.get('grammar') if isinstance(config.get('grammar'), dict) else {}
+            self.grammar = GrammarBridge(
+                gcfg.get('base_url') or '',
+                gcfg.get('token') or gcfg.get('api_key') or '',
+                state,
+                index_path=gcfg.get('index_path') or None,
             )
         self._single_hub = hub is not None
         self._hubs = {}
@@ -472,6 +483,26 @@ class NewsService:
         with _located('撤销错词'):
             return self.vocab.undo(note_guid, target_log_id, action_updated_at, prev, tz=tz, tz_offset_min=tz_offset_min)
 
+    # -- grammar bridge (新完全掌握 N4–N1 + jlpt.turmony.site) ------------------
+    def grammar_states(self, data):
+        keys = data.get('keys')
+        with _located('语法复习状态'):
+            return self.grammar.states(keys)
+
+    def grammar_forget(self, data):
+        key = data.get('key')
+        tz_offset_min = data.get('tz_offset_min')
+        if tz_offset_min is not None and (type(tz_offset_min) is not int or not -840 <= tz_offset_min <= 840):
+            raise client_error('时区偏移无效')
+        with _located('标记语法忘了'):
+            return self.grammar.forget(key, tz_offset_min=tz_offset_min)
+
+    def grammar_undo(self, data):
+        key = data.get('key')
+        at = data.get('at')
+        with _located('撤销语法忘了'):
+            return self.grammar.undo(key, at)
+
     # -- tokenizing ----------------------------------------------------------------
     def tokenize(self, data):
         """Sentences (token lists, no ids) for each paragraph the userscript found on a page."""
@@ -557,6 +588,11 @@ class NewsService:
         return ''.join(tokens), '' if start is None else ''.join(tokens[start:end + 1])
 
     # -- analysis ----------------------------------------------------------------
+    def _emit_analysis_event(self, emit, name, data):
+        if name == 'grammar':
+            data = self.grammar.enrich_item(data)
+        emit(name, data)
+
     def analyze(self, paragraph, tokens, start, end, emit):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
@@ -568,7 +604,7 @@ class NewsService:
                 cached_events = replay_parser.feed(cached) + replay_parser.close()
                 if any(name != 'extra' for name, _ in cached_events):
                     for name, data in cached_events:
-                        emit(name, data)
+                        self._emit_analysis_event(emit, name, data)
                     emit('done', {'analysis_text': cached})
                     return
 
@@ -580,7 +616,7 @@ class NewsService:
                 for name, data in events:
                     if name != 'extra':
                         sections[0] += 1
-                    emit(name, data)
+                    self._emit_analysis_event(emit, name, data)
                 return bool(events)
 
             def on_text(chunk):
