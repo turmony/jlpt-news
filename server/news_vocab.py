@@ -273,6 +273,49 @@ class _DictIndex:
         candidates.sort(key=sort_key)
         return candidates[:MAX_CANDIDATES]
 
+    def match_compound(self, forms, kana_only=False):
+        """Return the best exact written-headword entry for a merged compound span, or None.
+
+        Only searches written forms (`by_word`, `by_kanji`, `by_alt`) — never `by_reading` —
+        so random kana sequences cannot collide with unrelated kanji words.
+        """
+        tried = set()
+        hits = []
+        for raw in forms:
+            form = normalize_text(raw)
+            if not form or form in tried:
+                continue
+            tried.add(form)
+            if kana_only:
+                if len(form) < 3:
+                    continue
+                seen = set()
+                matched = []
+                for bucket in (self.by_word, self.by_alt):
+                    for entry in bucket.get(form, ()):
+                        if entry['id'] in seen:
+                            continue
+                        w = entry.get('word') or ''
+                        if _has_kanji(w):
+                            # Accept kana-only alt only if that alt itself is kana-only and matched.
+                            alts = [a for a in (entry.get('alt') or ()) if not _has_kanji(a) and normalize_text(a) == form]
+                            if not alts:
+                                continue
+                        seen.add(entry['id'])
+                        matched.append(entry)
+                if matched:
+                    hits = matched
+                    break
+            else:
+                matched = self._collect_forms(form)
+                if matched:
+                    hits = matched
+                    break
+        if not hits:
+            return None
+        hits.sort(key=lambda e: (LEVEL_RANK.get(e.get('level', ''), 9), e.get('order', 999999)))
+        return hits[0]
+
 
 class VocabBridge:
     """Thread-safe bridge syncing JLPT dictionary & word states with jlpt-vocab-pwa."""
@@ -382,6 +425,31 @@ class VocabBridge:
         if not isinstance(entries, list):
             return None
         return _DictIndex(ver, entries)
+
+    def compound_matcher(self):
+        """Non-blocking compound lookup callable for NewsService.tokenize(), or None if unavailable."""
+        if not self.configured:
+            return None
+        with self._lock:
+            if self._dict is None:
+                self._dict = self._load_dict_from_db()
+            index = self._dict
+            if index is not None:
+                return index.match_compound
+            if not getattr(self, '_warming_dict', False):
+                self._warming_dict = True
+
+                def warm():
+                    try:
+                        self._ensure_dict()
+                    except Exception:
+                        pass
+                    finally:
+                        with self._lock:
+                            self._warming_dict = False
+
+                threading.Thread(target=warm, name='vocab-dict-warm', daemon=True).start()
+            return None
 
     def _ensure_dict(self):
         with self._lock:

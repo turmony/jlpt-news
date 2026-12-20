@@ -81,11 +81,16 @@ class FakeNode {
 const realFetch = globalThis.fetch;
 let layer;
 let tokenEl;
+let dispatched;
 
 function setupDom() {
   layer = new FakeNode('div');
   tokenEl = new FakeNode('span');
+  dispatched = [];
   globalThis.Element = FakeNode;
+  globalThis.CustomEvent = class CustomEvent {
+    constructor(type, init = {}) { this.type = type; this.detail = init.detail; }
+  };
   globalThis.scrollX = 0;
   globalThis.scrollY = 0;
   globalThis.window = {innerHeight: 800, addEventListener() {}};
@@ -94,8 +99,9 @@ function setupDom() {
     createElement: tag => new FakeNode(tag),
     createDocumentFragment: () => ({_isFrag: true, children: [], append(...xs) { this.children.push(...xs); }}),
     querySelector: () => null,
+    querySelectorAll: () => [],
     addEventListener() {},
-    dispatchEvent() { return true; },
+    dispatchEvent(evt) { dispatched.push(evt); return true; },
   };
   mountWordCard(layer);
   configure({base: 'https://news.test'});
@@ -247,4 +253,102 @@ test('unconfigured vocab keeps vocab block hidden', async () => {
   await flush();
   const vocabBox = layer.find(n => n.className === 'news-card-vocab');
   assert.equal(vocabBox.hidden, true);
+});
+
+test('word card expands left/right across neighbor tokens, undoes, looks up merged word, and passes merged range to analysis', async () => {
+  const glossCalls = [];
+  const vocabCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/api/news/gloss')) {
+      glossCalls.push(body);
+      return jsonRes({meaning: `${body.lemma}的释义`});
+    }
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      vocabCalls.push(body);
+      if (body.lemma === '経済産業省') {
+        return jsonRes({
+          configured: true,
+          candidates: [{
+            id: 'id-meti', level: 'N1', word: '経済産業省', reading: 'けいざいさんぎょうしょう', pos: '名', brief: '经济产业省',
+            state: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 0},
+          }],
+        });
+      }
+      return jsonRes({configured: true, candidates: []});
+    }
+    throw new Error('unexpected ' + url);
+  };
+
+  const tokens = [
+    {s: '、', r: '', l: '、', p: '補助記号', t: false},
+    {s: '経済', r: 'けいざい', l: '経済', p: '名詞', t: true},
+    {s: '産業', r: 'さんぎょう', l: '産業', p: '名詞', t: true, a: '0'},
+    {s: '省', r: 'しょう', l: '省', p: '接尾辞', t: true},
+    {s: '。', r: '', l: '。', p: '補助記号', t: false},
+  ];
+
+  // Tap 産業 (index 2): offers both ← +経済 and +省 →, no undo yet.
+  showWordCard(tokenEl, tokens[2], 7, 2, '、経済産業省。', tokens);
+  await flush();
+
+  let btns = layer.findAll(n => n.className.includes('news-card-expand-btn'));
+  assert.deepEqual(btns.map(b => b.textContent), ['← +経済', '+省 →']);
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '産業');
+  assert.equal(glossCalls.at(-1).lemma, '産業');
+
+  // Rapid double-expand (left then right within debounce window) skips intermediate gloss call!
+  btns[0].click(); // -> 経済産業 [1..2]
+  btns = layer.findAll(n => n.className.includes('news-card-expand-btn'));
+  // Left boundary is punctuation 、, so left expand stops cleanly!
+  assert.deepEqual(btns.map(b => b.textContent), ['+省 →', '↩ 撤销']);
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '経済産業');
+  assert.equal(layer.find(n => n.className === 'news-card-accent'), null, 'pitch accent cleared on merged span');
+
+  btns[0].click(); // -> 経済産業省 [1..3]
+  await flush();
+
+  btns = layer.findAll(n => n.className.includes('news-card-expand-btn'));
+  // Both left (、) and right (。) are punctuation: only undo remains.
+  assert.deepEqual(btns.map(b => b.textContent), ['↩ 撤销']);
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '経済産業省');
+  assert.equal(layer.find(n => n.className === 'news-card-reading').textContent, 'けいざいさんぎょうしょう');
+  assert.equal(layer.find(n => n.className === 'news-card-meaning').textContent, '経済産業省的释义');
+  assert.deepEqual(glossCalls.map(c => c.lemma), ['産業', '経済産業省']);
+  assert.equal(vocabCalls.at(-1).lemma, '経済産業省');
+  assert.equal(layer.find(n => n.className.includes('news-vocab-btn')).textContent, '加入错词 · N1');
+
+  // Undo steps back to 経済産業 [1..2], then 「在本句中的作用」 dispatches start=1, end=2.
+  btns[0].click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '経済産業');
+
+  layer.find(n => n.className === 'news-card-role').click();
+  assert.equal(dispatched.length, 1);
+  assert.equal(dispatched[0].type, 'jlpt:select-part');
+  assert.deepEqual(dispatched[0].detail, {sentenceId: 7, start: 1, end: 2});
+});
+
+test('word card merge preserves inflected compound lemma and reading', async () => {
+  const glossCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/api/news/gloss')) {
+      glossCalls.push(body);
+      return jsonRes({meaning: '承担'});
+    }
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: false, candidates: []});
+    throw new Error('unexpected ' + url);
+  };
+  const tokens = [
+    {s: '引き', r: 'ひき', l: '引く', p: '動詞', t: true},
+    {s: '受け', r: 'うけ', l: '受ける', lr: 'うける', p: '動詞', t: true},
+  ];
+  showWordCard(tokenEl, tokens[0], 1, 0, '引き受け', tokens);
+  await flush();
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '引き受け');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：引き受ける');
+  assert.deepEqual(glossCalls.at(-1), {lemma: '引き受ける', reading: 'ひきうける', pos: '動詞'});
 });

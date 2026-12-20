@@ -22,9 +22,71 @@ const STATUS_UNSEEN = 0;
 const STATUS_MISTAKE = 1;
 const STATUS_MASTERED = 2;
 const STATUS_IGNORED = 3;
+const EDGE_POS = new Set(['補助記号', '記号', '空白']);
+const MAX_EXPAND_TOKENS = 6;
 
 let layer = null;
-let current = null; // {root, tokenEl, token, sentenceId, index, sentenceText, controller, vocabController, rankController, timer, scroll, vocab}
+let current = null; // {root, tokenEl, token, tokens, originIndex, start, end, history, sentenceId, index, sentenceText, ...}
+
+function canExpandToken(tok) {
+  return Boolean(tok && !EDGE_POS.has(tok.p) && typeof tok.s === 'string' && tok.s.trim());
+}
+
+function inferMergedPos(slice) {
+  const last = slice[slice.length - 1];
+  if (last.p === '動詞' || last.p === '形容詞' || last.p === '形状詞' || last.p === '副詞') return last.p;
+  if (last.p === '接尾辞') return last.s === '的' ? '形状詞' : '名詞';
+  if (last.p === '助詞' || last.p === '助動詞') {
+    const content = slice.find(t => t.p && t.p !== '接頭辞' && t.p !== '助詞' && t.p !== '助動詞');
+    return content?.p || '名詞';
+  }
+  return slice.some(t => t.p === '名詞') ? '名詞' : (last.p || '');
+}
+
+function mergeTokens(tokens, start, end) {
+  if (!Array.isArray(tokens) || start === end) return tokens?.[start] || null;
+  const slice = tokens.slice(start, end + 1);
+  const surface = slice.map(t => t.s).join('');
+  const prefix = slice.slice(0, -1).map(t => t.s).join('');
+  const last = slice[slice.length - 1];
+  const lastOrth = last.ob || last.l || last.s;
+  const lastLemma = last.l || last.s;
+  const lemma = prefix + lastOrth;
+  const hasReading = slice.some(t => t.r || t.lr);
+  const reading = hasReading ? slice.map(t => t.r || t.s).join('') : '';
+  const lemmaReading = hasReading
+    ? slice.slice(0, -1).map(t => t.r || t.s).join('') + (last.lr || last.r || last.s)
+    : '';
+  const merged = {
+    s: surface,
+    r: reading,
+    l: lemma,
+    p: inferMergedPos(slice),
+    t: true,
+  };
+  if (lastLemma !== lastOrth) merged.ob = prefix + lastLemma;
+  if (lemmaReading && lemmaReading !== reading) merged.lr = lemmaReading;
+  return merged;
+}
+
+function shortLabel(text) {
+  return text.length > 6 ? `${text.slice(0, 5)}…` : text;
+}
+
+function clearMergeHighlight() {
+  if (typeof document?.querySelectorAll !== 'function') return;
+  for (const el of document.querySelectorAll('.jlpt-card-merge')) el.classList?.remove('jlpt-card-merge');
+}
+
+function paintMergeHighlight(state) {
+  clearMergeHighlight();
+  if (!state || state.start >= state.end || typeof document?.querySelectorAll !== 'function') return;
+  for (let i = state.start; i <= state.end; i++) {
+    for (const el of document.querySelectorAll(`.jlpt-t[data-s="${state.sentenceId}"][data-i="${i}"]`)) {
+      el.classList?.add('jlpt-card-merge');
+    }
+  }
+}
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
@@ -54,6 +116,7 @@ export function closeWordCard() {
   current.controller.abort();
   current.vocabController.abort();
   current.rankController.abort();
+  clearMergeHighlight();
   current.root.remove();
   current = null;
 }
@@ -96,7 +159,8 @@ function lookupGloss(state, meaning) {
   meaning.replaceChildren(progressLine('正在查询释义…'));
   place(state);
   const {token} = state;
-  const body = {lemma: (token.l || token.s).slice(0, 50), reading: (token.r || '').slice(0, 100), pos: (token.p || '').slice(0, 50)};
+  const reading = state.start < state.end ? (token.lr || token.r || '') : (token.r || '');
+  const body = {lemma: (token.l || token.s).slice(0, 50), reading: reading.slice(0, 100), pos: (token.p || '').slice(0, 50)};
   (async () => {
     let shown;
     try {
@@ -401,14 +465,10 @@ function lookupVocab(state, showLoading = false) {
   })();
 }
 
-export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '') {
-  closeWordCard();
-  const root = node('div', 'news-card');
-  root.setAttribute('role', 'dialog');
+function renderHeader(state) {
+  const {token, root, head, posEl, lemmaEl} = state;
   root.setAttribute('aria-label', `查词：${token.s}`);
-  root.lang = 'zh-CN';
-
-  const head = node('div', 'news-card-head');
+  head.replaceChildren();
   const word = node('span', 'news-card-word', token.s);
   word.lang = 'ja';
   head.append(word);
@@ -425,19 +485,106 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
     number.title = `音调 ${accent}`;
     behind.append(number);
   }
+  posEl.textContent = POS[token.p] || token.p || '未知词性';
   const hasLemma = !!token.l && token.l !== token.s;
+  if (hasLemma) {
+    const form = node('span', '', token.l);
+    form.lang = 'ja';
+    lemmaEl.replaceChildren('原形：', form);
+    lemmaEl.hidden = false;
+  } else {
+    lemmaEl.replaceChildren();
+    lemmaEl.hidden = true;
+  }
+}
+
+function renderExpandBar(state) {
+  const {expandBar, tokens, start, end, history} = state;
+  if (!Array.isArray(tokens)) {
+    expandBar.hidden = true;
+    expandBar.replaceChildren();
+    return;
+  }
+  const buttons = [];
+  const canGrow = (end - start + 1) < MAX_EXPAND_TOKENS;
+  if (canGrow && start > 0 && canExpandToken(tokens[start - 1])) {
+    const prev = tokens[start - 1];
+    const btn = node('button', 'news-card-expand-btn', `← +${shortLabel(prev.s)}`);
+    btn.type = 'button';
+    btn.setAttribute('data-dir', 'left');
+    btn.setAttribute('aria-label', `向左合并「${prev.s}」`);
+    btn.addEventListener('click', () => applyRange(state, start - 1, end, true));
+    buttons.push(btn);
+  }
+  if (canGrow && end < tokens.length - 1 && canExpandToken(tokens[end + 1])) {
+    const next = tokens[end + 1];
+    const btn = node('button', 'news-card-expand-btn', `+${shortLabel(next.s)} →`);
+    btn.type = 'button';
+    btn.setAttribute('data-dir', 'right');
+    btn.setAttribute('aria-label', `向右合并「${next.s}」`);
+    btn.addEventListener('click', () => applyRange(state, start, end + 1, true));
+    buttons.push(btn);
+  }
+  if (history.length > 0) {
+    const btn = node('button', 'news-card-expand-btn is-undo', '↩ 撤销');
+    btn.type = 'button';
+    btn.setAttribute('data-dir', 'undo');
+    btn.setAttribute('aria-label', '撤销上一步合并');
+    btn.addEventListener('click', () => {
+      const prevRange = state.history.pop();
+      if (prevRange) applyRange(state, prevRange[0], prevRange[1], false);
+    });
+    buttons.push(btn);
+  }
+  expandBar.replaceChildren(...buttons);
+  expandBar.hidden = buttons.length === 0;
+}
+
+function scheduleLookups(state) {
+  clearTimeout(state.timer);
+  state.controller.abort();
+  state.vocabController.abort();
+  state.rankController.abort();
+  state.meaning.replaceChildren(progressLine('正在查询释义…'));
+  state.vocab = {phase: 'hidden', candidates: [], bestId: null, ranking: false, error: null};
+  renderVocab(state);
+  state.timer = setTimeout(() => {
+    if (current !== state) return;
+    lookupGloss(state, state.meaning);
+    lookupVocab(state);
+  }, LOOKUP_DELAY);
+}
+
+function applyRange(state, nextStart, nextEnd, recordHistory) {
+  if (current !== state || !Array.isArray(state.tokens)) return;
+  if (recordHistory) state.history.push([state.start, state.end]);
+  state.start = nextStart;
+  state.end = nextEnd;
+  state.token = mergeTokens(state.tokens, nextStart, nextEnd);
+  renderHeader(state);
+  renderExpandBar(state);
+  paintMergeHighlight(state);
+  scheduleLookups(state);
+}
+
+export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '', tokens = null) {
+  closeWordCard();
+  const root = node('div', 'news-card');
+  root.setAttribute('role', 'dialog');
+  root.lang = 'zh-CN';
+
+  const head = node('div', 'news-card-head');
   const closeButton = node('button', 'news-card-close', '×');
   closeButton.type = 'button';
   closeButton.setAttribute('aria-label', '关闭');
   closeButton.addEventListener('click', closeWordCard);
-  root.append(closeButton, head, node('div', 'news-card-pos', POS[token.p] || token.p || '未知词性'));
-  if (hasLemma) {
-    const lemma = node('div', 'news-card-lemma', '原形：');
-    const form = node('span', '', token.l);
-    form.lang = 'ja';
-    lemma.append(form);
-    root.append(lemma);
-  }
+  const posEl = node('div', 'news-card-pos');
+  const lemmaEl = node('div', 'news-card-lemma');
+  lemmaEl.hidden = true;
+  const expandBar = node('div', 'news-card-expand');
+  expandBar.setAttribute('role', 'group');
+  expandBar.setAttribute('aria-label', '调整查词范围');
+  expandBar.hidden = true;
   const meaning = node('div', 'news-card-meaning');
   meaning.setAttribute('aria-live', 'polite');
   const vocabBox = node('div', 'news-card-vocab');
@@ -447,16 +594,24 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
   const role = node('button', 'news-card-role', '在本句中的作用');
   role.type = 'button';
   role.addEventListener('click', () => {
+    const start = state.start;
+    const end = state.end;
     closeWordCard();
-    document.dispatchEvent(new CustomEvent('jlpt:select-part', {detail: {sentenceId, start: index, end: index}}));
+    document.dispatchEvent(new CustomEvent('jlpt:select-part', {detail: {sentenceId, start, end}}));
   });
-  root.append(meaning, vocabBox, vocabLive, role);
+  root.append(closeButton, head, posEl, lemmaEl, expandBar, meaning, vocabBox, vocabLive, role);
   layer.append(root);
 
+  const validTokens = Array.isArray(tokens) && index >= 0 && index < tokens.length ? tokens : null;
   const state = current = {
     root,
     tokenEl,
     token,
+    tokens: validTokens,
+    originIndex: index,
+    start: index,
+    end: index,
+    history: [],
     sentenceId,
     index,
     sentenceText: typeof sentenceText === 'string' ? sentenceText : '',
@@ -465,22 +620,26 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
     rankController: new AbortController(),
     timer: 0,
     scroll: [scrollX, scrollY],
+    head,
+    posEl,
+    lemmaEl,
+    expandBar,
+    meaning,
     vocabBox,
     vocabLive,
     vocab: {phase: 'hidden', candidates: [], bestId: null, ranking: false, error: null},
   };
-  meaning.replaceChildren(progressLine('正在查询释义…'));
-  place(state);
-  state.timer = setTimeout(() => {
-    if (current !== state) return;
-    lookupGloss(state, meaning);
-    lookupVocab(state);
-  }, LOOKUP_DELAY);
+  renderHeader(state);
+  renderExpandBar(state);
+  scheduleLookups(state);
 }
 
 // Called after the page was re-wrapped: moves an open card to its word's new piece.
 export function anchorWordCard() {
-  if (current) place(current);
+  if (current) {
+    paintMergeHighlight(current);
+    place(current);
+  }
 }
 
 // `into`: the shadow root's layer (ui.mjs) the card is put in.

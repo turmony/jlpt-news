@@ -19,6 +19,7 @@ const PAGE_CSS = parts => `${parts} { -webkit-user-select: none; user-select: no
 .jlpt-t { -webkit-tap-highlight-color: transparent }
 .jlpt-sel { background: #fff3b0; touch-action: none }
 .jlpt-part { background: #ffd54f }
+.jlpt-card-merge { background: rgba(26, 115, 232, 0.22); border-radius: 3px }
 .jlpt-sel.jlpt-cancel { background: #e0e0e0 }
 .jlpt-part.jlpt-cancel { background: #bdbdbd }
 html[data-jlpt-panel="sheet"] { padding-bottom: calc(55vh + 48px) }`;

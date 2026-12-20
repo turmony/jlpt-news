@@ -83,6 +83,80 @@ class NewsTextTests(unittest.TestCase):
     def test_sentence_ids_continue_from_start(self):
         self.assertEqual([s['id'] for s in self.to_sentences('一。二。', 5)], [5, 6])
 
+    def test_tokenize_auto_merges_unidic_split_compounds_from_dictionary(self):
+        from server.news_vocab import _DictIndex
+        idx = _DictIndex('v1', [
+            {'id': '1', 'level': 'N2', 'order': 1, 'word': '不可能', 'reading': 'ふかのう', 'pos': 'ナ形'},
+            {'id': '2', 'level': 'N3', 'order': 2, 'word': '可能性', 'reading': 'かのうせい', 'pos': '名'},
+            {'id': '3', 'level': 'N5', 'order': 3, 'word': '月曜日', 'reading': 'げつようび', 'pos': '名'},
+            {'id': '4', 'level': 'N5', 'order': 4, 'word': 'お願い', 'reading': 'おねがい', 'pos': '名・他動3'},
+            {'id': '5', 'level': 'N2', 'order': 5, 'word': '積極的', 'reading': 'せっきょくてき', 'pos': 'ナ形'},
+            {'id': '6', 'level': 'N3', 'order': 6, 'word': '接近する', 'reading': 'せっきんする', 'pos': '自動3'},
+        ])
+        text = '月曜日に積極的なお願いをするのは不可能だが、可能性は残る。台風は10日に接近する。'
+        toks = self.tokenize(text, compound_matcher=idx.match_compound)
+        self.assertEqual(''.join(t['s'] for t in toks), text)
+        by = {t['s']: t for t in toks}
+        self.assertEqual((by['月曜日']['r'], by['月曜日']['p']), ('げつようび', '名詞'))
+        self.assertEqual((by['積極的']['r'], by['積極的']['p']), ('せっきょくてき', '形状詞'))
+        self.assertEqual((by['お願い']['r'], by['お願い']['l'], by['お願い']['p']), ('おねがい', 'お願い', '名詞'))
+        self.assertEqual((by['不可能']['r'], by['不可能']['p']), ('ふかのう', '形状詞'))
+        self.assertEqual((by['可能性']['r'], by['可能性']['p']), ('かのうせい', '名詞'))
+        # Light verb する and ASCII digits stay separate.
+        self.assertIn('接近', by)
+        self.assertIn('する', by)
+        self.assertNotIn('接近する', by)
+        self.assertFalse(by['10']['t'])
+
+
+class CompoundMergeUnitTests(unittest.TestCase):
+    """Pure unit tests for merge_compounds (run even without fugashi installed)."""
+
+    def test_merges_affix_and_compound_tokens_losslessly_and_respects_guards(self):
+        from server.news_text import merge_compounds
+        from server.news_vocab import _DictIndex
+
+        idx = _DictIndex('v1', [
+            {'id': '1', 'level': 'N2', 'order': 1, 'word': '不可能', 'reading': 'ふかのう', 'pos': 'ナ形'},
+            {'id': '2', 'level': 'N3', 'order': 2, 'word': '可能性', 'reading': 'かのうせい', 'pos': '名'},
+            {'id': '3', 'level': 'N2', 'order': 3, 'word': '引き受ける', 'reading': 'ひきうける', 'pos': '他動2'},
+            {'id': '4', 'level': 'N5', 'order': 4, 'word': 'お子さん', 'reading': 'おこさん', 'pos': '名'},
+            {'id': '5', 'level': 'N5', 'order': 5, 'word': 'もうすぐ', 'reading': 'もうすぐ', 'pos': '副'},
+            {'id': '6', 'level': 'N3', 'order': 6, 'word': '中には', 'reading': 'なかには', 'pos': '連語'},
+            {'id': '7', 'level': 'N3', 'order': 7, 'word': '接近する', 'reading': 'せっきんする', 'pos': '自動3'},
+        ])
+
+        tokens = [
+            {'s': 'お', 'r': 'お', 'l': 'お', 'p': '接頭辞', 't': True},
+            {'s': '子', 'r': 'こ', 'l': '子', 'p': '名詞', 't': True},
+            {'s': 'さん', 'r': 'さん', 'l': 'さん', 'p': '接尾辞', 't': True},
+            {'s': 'は', 'r': 'は', 'l': 'は', 'p': '助詞', 't': True},
+            {'s': 'もう', 'r': 'もう', 'l': 'もう', 'p': '副詞', 't': True},
+            {'s': 'すぐ', 'r': 'すぐ', 'l': 'すぐ', 'p': '副詞', 't': True},
+            {'s': '引き', 'r': 'ひき', 'l': '引く', 'p': '動詞', 't': True},
+            {'s': '受け', 'r': 'うけ', 'l': '受ける', 'p': '動詞', 't': True},
+            {'s': '、', 'r': '', 'l': '、', 'p': '補助記号', 't': False},
+            {'s': '中', 'r': 'なか', 'l': '中', 'p': '名詞', 't': True},
+            {'s': 'に', 'r': 'に', 'l': 'に', 'p': '助詞', 't': True},
+            {'s': 'は', 'r': 'は', 'l': 'は', 'p': '助詞', 't': True},
+            {'s': '不', 'r': 'ふ', 'l': '不', 'p': '接頭辞', 't': True},
+            {'s': '可能', 'r': 'かのう', 'l': '可能', 'p': '形状詞', 't': True},
+            {'s': 'と', 'r': 'と', 'l': 'と', 'p': '助詞', 't': True},
+            {'s': '接近', 'r': 'せっきん', 'l': '接近', 'p': '名詞', 't': True},
+            {'s': 'する', 'r': 'する', 'l': '為る', 'ob': 'する', 'p': '動詞', 't': True},
+        ]
+        merged = merge_compounds(tokens, idx.match_compound)
+        self.assertEqual(''.join(t['s'] for t in merged), ''.join(t['s'] for t in tokens))
+        surfaces = [t['s'] for t in merged]
+        self.assertEqual(surfaces, ['お子さん', 'は', 'もうすぐ', '引き受け', '、', '中', 'に', 'は', '不可能', 'と', '接近', 'する'])
+
+        by = {t['s']: t for t in merged}
+        self.assertEqual((by['お子さん']['r'], by['お子さん']['p']), ('おこさん', '名詞'))
+        self.assertEqual((by['引き受け']['r'], by['引き受け']['l'], by['引き受け']['lr'], by['引き受け']['p']),
+                         ('ひきうけ', '引き受ける', 'ひきうける', '動詞'))
+        self.assertEqual((by['不可能']['r'], by['不可能']['p']), ('ふかのう', '形状詞'))
+        self.assertEqual(by['もうすぐ']['p'], '副詞')
+
 
 class TokenizerUnavailableTests(unittest.TestCase):
     def test_tokenize_raises_when_fugashi_missing(self):

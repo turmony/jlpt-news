@@ -202,7 +202,7 @@ function onPointerUp(event) {
     const el = state.el.isConnected ? state.el : found.spans[state.index]?.find(span => span.isConnected);
     if (!el || !el.classList.contains('jlpt-word')) return;
     const sentenceText = found.tokens.map(t => t.s).join('');
-    showWordCard(el, found.tokens[state.index], state.sentenceId, state.index, sentenceText);
+    showWordCard(el, found.tokens[state.index], state.sentenceId, state.index, sentenceText, found.tokens);
   } else if (state.mode === 'drag') {
     // Lifted far from the sentence: nothing is selected, the earlier selection (if any) comes back.
     if (distanceFrom(state.sentenceId, event.clientX, event.clientY) > CANCEL_DISTANCE_PX) return paint();

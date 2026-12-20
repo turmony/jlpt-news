@@ -480,11 +480,12 @@ class NewsService:
             raise client_error('分词请求格式不对')
         if len(paragraphs) > MAX_PARAGRAPHS or sum(len(p) for p in paragraphs) > MAX_CHARS:
             raise client_error('分词请求超过 %d 段或 2 万字' % MAX_PARAGRAPHS)
+        compound_matcher = self.vocab.compound_matcher() if hasattr(self.vocab, 'compound_matcher') else None
         result = []
         for n, text in enumerate(paragraphs, 1):
             location = '第 %d 段' % n
             try:
-                sentences = to_sentences(text, 0)
+                sentences = to_sentences(text, 0, compound_matcher=compound_matcher) if compound_matcher else to_sentences(text, 0)
             except TokenizerUnavailable:
                 raise NewsError('tokenize', '分词组件未安装', location, retryable=False)
             except NewsError:

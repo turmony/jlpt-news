@@ -349,6 +349,45 @@
 .news-card-reading { color: var(--accent-ink); font-size: 16px; }
 .news-card-accent { margin-left: 1px; color: var(--muted); font-size: 0.85em; font-weight: 400; }
 .news-card-pos, .news-card-lemma { color: var(--muted); font-size: 14px; }
+.news-card-lemma[hidden] { display: none; }
+.news-card-expand {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  margin: 8px 0 6px;
+}
+.news-card-expand[hidden] { display: none; }
+.news-card-expand-btn {
+  display: inline-flex;
+  align-items: center;
+  min-inline-size: 24px;
+  min-block-size: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--text);
+  font-size: 13px;
+  line-height: 1.25;
+  white-space: nowrap;
+  transition: background-color 0.14s ease, border-color 0.14s ease, transform 0.12s ease;
+}
+.news-card-expand-btn:hover {
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.news-card-expand-btn:active { transform: scale(0.97); }
+.news-card-expand-btn.is-undo {
+  border-style: dashed;
+  background: transparent;
+  color: var(--muted);
+}
+.news-card-expand-btn.is-undo:hover {
+  border-style: solid;
+  color: var(--text);
+}
 .news-card-meaning { margin: 6px 0 10px; overflow-wrap: break-word; }
 .news-card-meaning .news-progress, .news-card-meaning .news-error { margin: 0; }
 /* JLPT vocab-book section inside the word card. */
@@ -501,6 +540,7 @@
 .news-vocab-ignored { color: var(--muted); font-size: 12px; white-space: nowrap; }
 @media (pointer: coarse) {
   .news-vocab-undo { min-block-size: 44px; }
+  .news-card-expand-btn { min-block-size: 44px; padding: 6px 12px; }
 }
 .news-card-role {
   width: 100%;

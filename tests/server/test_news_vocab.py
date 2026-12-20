@@ -249,6 +249,24 @@ class VocabBridgeUnitTests(unittest.TestCase):
         r = bridge.lookup(lemma='冤罪', reading='えんざい', surface='冤罪', pos='名詞')
         self.assertEqual(r, {'configured': True, 'candidates': []})
 
+        # Unconfigured bridge has no compound matcher; configured bridge serves matcher from local DB without HTTP.
+        self.assertIsNone(VocabBridge('', '', Path(self.tmp.name)).compound_matcher())
+        fake_c = FakeVocabServer(entries=[
+            {'id': 'id-fukanou', 'level': 'N2', 'order': 1, 'word': '不可能', 'reading': 'ふかのう', 'pos': 'ナ形', 'brief': '不可能'},
+            {'id': 'id-mousugu', 'level': 'N5', 'order': 2, 'word': 'もうすぐ', 'reading': 'もうすぐ', 'pos': '副', 'brief': '马上'},
+        ])
+        self.addCleanup(fake_c.close)
+        bridge_c = self._bridge(fake_c)
+        bridge_c.lookup(lemma='不可能', surface='不可能')  # populates local SQLite dict_json
+        bridge_c2 = self._bridge(fake_c)  # fresh instance loads dict_json from SQLite with zero HTTP calls
+        matcher = bridge_c2.compound_matcher()
+        self.assertIsNotNone(matcher)
+        self.assertEqual(matcher(['不可能'])['id'], 'id-fukanou')
+        # Kana-only query must NOT match kanji word via reading alone.
+        self.assertIsNone(matcher(['ふかのう'], kana_only=True))
+        # Kana-only word of length >= 3 matches cleanly.
+        self.assertEqual(matcher(['もうすぐ'], kana_only=True)['id'], 'id-mousugu')
+
     def test_four_status_transitions_and_lossless_undo(self):
         fake = FakeVocabServer(word_states=[
             {'note_guid': 'id-ushinau', 'status': STATUS_MASTERED, 'lapse_count': 2, 'streak': 0,
