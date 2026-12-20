@@ -18,7 +18,9 @@ KNOWN_LOADERS = {2: '19e433483d126383af0f7af072df19ee6051eaaba533980b72461a385b2
                  # v5 only adds Yahoo Expert (/expert/articles/*): template unchanged.
                  5: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c',
                  # v6 replaces Asahi with 47NEWS and news.jp (47リポーターズ): template unchanged.
-                 6: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c'}
+                 6: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c',
+                 # v7 adds Asahi (www.asahi.com + digital.asahi.com, mobile /sp/ + desktop): template unchanged.
+                 7: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c'}
 
 
 def site(**changes):
@@ -33,7 +35,13 @@ class SitesTests(unittest.TestCase):
         sites({'news_sites': DEFAULT_SITES})  # every default entry passes the same checks as a configured one
         self.assertEqual(
             allowed_origins({}),
-            {'https://news.yahoo.co.jp', 'https://www.47news.jp', 'https://news.jp'},
+            {
+                'https://news.yahoo.co.jp',
+                'https://www.47news.jp',
+                'https://news.jp',
+                'https://www.asahi.com',
+                'https://digital.asahi.com',
+            },
         )
 
     def test_config_sites_override_and_bad_entries_are_refused(self):
@@ -138,6 +146,52 @@ class SitesTests(unittest.TestCase):
             '/i/1501132696831820564.html',
         ):
             self.assertFalse(rx.search(other), other)
+
+    def test_asahi_sites_cover_both_domains_and_editions_and_reject_other_paths(self):
+        asahi = [
+            entry for entry in DEFAULT_SITES
+            if entry['origin'] in ('https://www.asahi.com', 'https://digital.asahi.com')
+        ]
+        self.assertEqual(len(asahi), 4)
+        self.assertEqual(
+            {entry['match'] for entry in asahi},
+            {
+                'https://www.asahi.com/sp/articles/*',
+                'https://www.asahi.com/articles/*',
+                'https://digital.asahi.com/sp/articles/*',
+                'https://digital.asahi.com/articles/*',
+            },
+        )
+        expected_parts = [
+            'main#main h1',
+            'main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)',
+        ]
+        for entry in asahi:
+            self.assertEqual(entry['wrap'], 'parsed')
+            self.assertEqual(entry['parts'], expected_parts)
+        for origin in ('https://www.asahi.com', 'https://digital.asahi.com'):
+            rxs = [re.compile(entry['path']) for entry in asahi if entry['origin'] == origin]
+            for good in (
+                '/articles/ASVDJ35BRVDJTIPE012M.html',
+                '/sp/articles/ASVDJ35BRVDJTIPE012M.html',
+                '/articles/ASS3G7RDRS37UTIL04F.html',
+                '/sp/articles/DA3S0016100001.html',
+            ):
+                self.assertEqual(sum(bool(rx.search(good)) for rx in rxs), 1, (origin, good))
+            for other in (
+                '/',
+                '/sp/',
+                '/rensai/list.html',
+                '/sp/rensai/list.html',
+                '/articles/',
+                '/sp/articles/',
+                '/articles/photo/AS20261216003356.html',
+                '/sp/articles/photo/AS20261216003356.html',
+                '/articles/ASVDJ35BRVDJTIPE012M',
+                '/articles/ASVDJ35BRVDJTIPE012M.html/extra',
+                '/video/articles/ASVDJ46MPVDJUEFT002M.html',
+            ):
+                self.assertFalse(any(rx.search(other) for rx in rxs), (origin, other))
 
     def test_loader_has_metadata_matches_and_config(self):
         second = site(name='NHK', origin='https://www3.nhk.or.jp', match='https://www3.nhk.or.jp/news/*')

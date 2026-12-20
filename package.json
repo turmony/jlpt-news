@@ -9,7 +9,7 @@
     "build": "node scripts/build.mjs",
     "test:server": "node scripts/run-python.mjs -m unittest discover -s tests/server -q",
     "test:client": "node --test tests/news-client/*.test.mjs",
-    "test:browser": "node --test tests/server/news-userscript.test.mjs tests/server/news-47news-selectors.test.mjs",
+    "test:browser": "node --test tests/server/news-userscript.test.mjs tests/server/news-47news-selectors.test.mjs tests/server/news-asahi-selectors.test.mjs",
     "test:llm": "node scripts/run-python.mjs -m unittest discover -s tests/llm -v"
   },
   "devDependencies": {

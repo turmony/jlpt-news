@@ -45,6 +45,60 @@ DEFAULT_SITES = [
         "parts": ["h1.postTitleArea__title", "article.ma .nordot-body"],
         "wrap": "parsed",
     },
+    # Asahi Shimbun serves unlogged/free pages on www.asahi.com and logged-in member pages (including
+    # full text of paid series such as 連載「窓」) on digital.asahi.com. Both domains serve two editions:
+    # iPhone Safari is redirected to /sp/articles/, while iPad and desktop get /articles/. Class names
+    # are hashed and differ per edition, so headline and body are found by structure:
+    # - `main#main h1` skips the site logo <h1> in the header.
+    # - `main#main div:has(> p):not(...)` skips the header metadata block after <h1> (desktop paid
+    #   articles put `<p>有料記事</p>` there), any hydrated Asahi widgets (`[x-component-name]`, such as
+    #   ArticlePresentWarning / PresentFeatureAppeal / CommentHeadline), and `.notPrint` banners.
+    # Asahi's `load` event is frequently delayed by ad and tracker requests, so wrapping starts at
+    # DOMContentLoaded (`parsed`).
+    {
+        "name": "朝日新闻（手机版）",
+        "origin": "https://www.asahi.com",
+        "match": "https://www.asahi.com/sp/articles/*",
+        "path": r"^/sp/articles/[A-Za-z0-9]+\.html$",
+        "parts": [
+            "main#main h1",
+            "main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)",
+        ],
+        "wrap": "parsed",
+    },
+    {
+        "name": "朝日新闻（电脑版）",
+        "origin": "https://www.asahi.com",
+        "match": "https://www.asahi.com/articles/*",
+        "path": r"^/articles/[A-Za-z0-9]+\.html$",
+        "parts": [
+            "main#main h1",
+            "main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)",
+        ],
+        "wrap": "parsed",
+    },
+    {
+        "name": "朝日新闻会员版（手机版）",
+        "origin": "https://digital.asahi.com",
+        "match": "https://digital.asahi.com/sp/articles/*",
+        "path": r"^/sp/articles/[A-Za-z0-9]+\.html$",
+        "parts": [
+            "main#main h1",
+            "main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)",
+        ],
+        "wrap": "parsed",
+    },
+    {
+        "name": "朝日新闻会员版（电脑版）",
+        "origin": "https://digital.asahi.com",
+        "match": "https://digital.asahi.com/articles/*",
+        "path": r"^/articles/[A-Za-z0-9]+\.html$",
+        "parts": [
+            "main#main h1",
+            "main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)",
+        ],
+        "wrap": "parsed",
+    },
 ]
 
 _REQUIRED = ('name', 'origin', 'match', 'path', 'parts')
@@ -117,7 +171,7 @@ def allowed_origins(config):
 # Userscripts only replaces an installed loader (through @updateURL) when the served @version is higher,
 # while the main script updates on every page load. The version is shown in the script name, so a phone's
 # script list tells which loader is installed.
-LOADER_VERSION = 6
+LOADER_VERSION = 7
 
 
 def _line(text):

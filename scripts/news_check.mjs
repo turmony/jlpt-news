@@ -1,5 +1,5 @@
 // Manual check against REAL supported news sites (not part of any test run).
-//   npm run build && node scripts/news_check.mjs [--site yahoo|47news|47reporters] [--per-feed N=2] [--feed slug]...
+//   npm run build && node scripts/news_check.mjs [--site yahoo|47news|47reporters|asahi|asahi-mado] [--per-feed N=2] [--feed slug]...
 import {spawn, execFile} from 'node:child_process';
 import {mkdtemp, rm, access} from 'node:fs/promises';
 import {createServer} from 'node:net';
@@ -14,11 +14,19 @@ const require = createRequire(import.meta.url);
 const YAHOO_FEEDS = ['top-picks', 'domestic', 'world', 'business', 'entertainment', 'sports', 'it', 'science'];
 const NEWS47_FEEDS = ['national'];
 const REPORTERS47_FEEDS = ['47reporters'];
+const ASAHI_FEEDS = ['newsheadlines'];
+const ASAHI_MADO_FEEDS = ['mado'];
+const ASAHI_PARTS = [
+  'main#main h1',
+  'main#main div:has(> p):not(h1 ~ div, h1 ~ div *, [x-component-name], [x-component-name] *, .notPrint, .notPrint *)',
+];
 const PYTHON = process.env.JLPT_NEWS_PYTHON || '/srv/jlpt-news/venv/bin/python';
 const SITES = {
   yahoo: {origin: 'https://news.yahoo.co.jp', parts: ['h1', '.article_body'], feeds: YAHOO_FEEDS, devices: ['iPhone 15']},
   '47news': {origin: 'https://www.47news.jp', parts: ['#detail_area h1.item_ttl', '#detail_area .item_body'], feeds: NEWS47_FEEDS, devices: ['iPhone 15', 'iPad Pro 11 landscape']},
   '47reporters': {origin: 'https://news.jp', parts: ['h1.postTitleArea__title', 'article.ma .nordot-body'], feeds: REPORTERS47_FEEDS, devices: ['iPhone 15', 'iPad Pro 11 landscape']},
+  asahi: {origin: 'https://www.asahi.com', parts: ASAHI_PARTS, feeds: ASAHI_FEEDS, devices: ['iPhone 15', 'iPad Pro 11 landscape']},
+  'asahi-mado': {origin: 'https://www.asahi.com', parts: ASAHI_PARTS, feeds: ASAHI_MADO_FEEDS, devices: ['iPhone 15', 'iPad Pro 11 landscape']},
 };
 const SETTLE = 10000;
 const MIN_BODY_CHARS = 150;
@@ -28,7 +36,7 @@ const UA = 'Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Geck
 
 function usage(message) {
   if (message) console.error(message);
-  console.error('用法：node scripts/news_check.mjs [--site yahoo|47news|47reporters] [--per-feed N=2] [--feed slug]...\n' +
+  console.error('用法：node scripts/news_check.mjs [--site yahoo|47news|47reporters|asahi|asahi-mado] [--per-feed N=2] [--feed slug]...\n' +
     Object.entries(SITES).map(([name, site]) => `${name} 的分类：${site.feeds.join(' ')}`).join('\n'));
   process.exit(2);
 }
@@ -64,6 +72,8 @@ async function get(url) {
 async function articlesOf(site, slug, count) {
   if (site === '47news') return news47Articles(slug, count);
   if (site === '47reporters') return reporters47Articles(count);
+  if (site === 'asahi') return asahiArticles(count);
+  if (site === 'asahi-mado') return asahiMadoArticles(count);
   const xml = await get(`https://news.yahoo.co.jp/rss/topics/${slug}.xml`);
   const items = [...xml.matchAll(/<item>[\s\S]*?<link>([^<]+)<\/link>/g)].map(match => match[1].trim());
   const found = [];
@@ -111,6 +121,20 @@ async function reporters47Articles(count) {
     await new Promise(resolve => setTimeout(resolve, 300));
   }
   return found;
+}
+
+async function asahiArticles(count) {
+  const xml = await get('https://www.asahi.com/rss/asahi/newsheadlines.rdf');
+  const links = [...new Set([...xml.matchAll(/https?:\/\/www\.asahi\.com\/articles\/[A-Za-z0-9]+\.html/g)]
+    .map(match => match[0].replace(/^http:/, 'https:')))];
+  return links.slice(0, count);
+}
+
+async function asahiMadoArticles(count) {
+  const html = await get('https://www.asahi.com/rensai/list.html?id=217');
+  const links = [...new Set([...html.matchAll(/href="((?:https:\/\/www\.asahi\.com)?\/articles\/[A-Za-z0-9]+\.html)[^"]*"/g)]
+    .map(match => (match[1].startsWith('http') ? match[1] : `https://www.asahi.com${match[1]}`)))];
+  return links.slice(0, count);
 }
 
 function freePort() {
