@@ -1232,10 +1232,15 @@ for(const device of NEWS_DEVICES) {
     assert.equal(await panel(page).locator('.news-grammar-detail:not([hidden])').count(),0);
     assert.equal(await panel(page).locator('.news-panel-status').innerText(),'');
     assert.equal(await panel(page).locator('.news-ask-input').getAttribute('placeholder'),'想问什么…');
-    // The panel's controls keep their own styles: 16px input (iOS does not zoom on focus), white on blue send, a 24px ×.
+    // The panel's controls keep their own styles: 16px input (iOS does not zoom on focus), disabled when empty, white on blue send when filled, a 24px ×.
     const [inputSize]=await styleOf(panel(page).locator('.news-ask-input'),'fontSize');
     assert.ok(parseFloat(inputSize)>=16,inputSize);
+    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),true);
+    await panel(page).locator('.news-ask-input').fill('测试');
+    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),false);
     assert.deepEqual(await styleOf(panel(page).locator('.news-ask-send'),'color','backgroundColor'),['rgb(255, 255, 255)','rgb(26, 115, 232)']);
+    await panel(page).locator('.news-ask-input').fill('');
+    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),true);
     assert.deepEqual(await styleOf(panel(page).locator('.news-panel-close'),'fontSize','color'),['24px','rgb(102, 102, 102)']);
     const [rowSize,rowHeight]=await styleOf(panel(page).locator('.news-grammar-row').first(),'fontSize','lineHeight');
     assert.equal(parseFloat(rowHeight)/parseFloat(rowSize),1.5,`${rowHeight} / ${rowSize}`);
@@ -1306,16 +1311,18 @@ for(const device of NEWS_DEVICES) {
     await askQuestion(page,q1);
     const pending=panel(page).locator('.news-chat-round.is-pending');
     await pending.locator('.news-chat-a',{hasText:'不行。'}).waitFor();
-    assert.equal(await pending.locator('.news-chat-q').innerText(),'我：'+q1);
-    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),true);
+    assert.equal(await pending.locator('.news-chat-q').innerText(),q1);
+    assert.equal(await panel(page).locator('.news-ask-send').getAttribute('data-mode'),'stop');
+    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),false);
     assert.equal(await panel(page).locator('.news-ask-input').inputValue(),'');
     await answered(page,1);
-    assert.deepEqual(await rounds(page),[['我：'+q1,'答：'+a1]]);
+    assert.deepEqual(await rounds(page),[[q1,a1]]);
     assert.deepEqual(await headings(page),['原文','译文','语法','追问']);
-    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),false);
+    assert.equal(await panel(page).locator('.news-ask-send').getAttribute('data-mode'),'send');
+    assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),true);
     const q2='那「で」呢？';
     await askAndWait(page,q2);
-    assert.deepEqual(await rounds(page),[['我：'+q1,'答：'+a1],['我：'+q2,'答：で 表示状态。']]);
+    assert.deepEqual(await rounds(page),[[q1,a1],[q2,'で 表示状态。']]);
     const analysis=analysisChunks(S1_WHOLE).join('');
     assert.deepEqual(asks[0],{...body(S1_WORDS),analysis,history:[],question:q1});
     assert.deepEqual(asks[1],{...body(S1_WORDS),analysis,history:[{q:q1,a:a1}],question:q2});
@@ -1371,9 +1378,9 @@ for(const device of NEWS_DEVICES) {
     await panel(page).locator('.news-selection-reading').waitFor();
     await analysisDone(page);
     assert.equal(await panel(page).locator('.news-panel-part').innerText(),'強い勢力で');
-    assert.deepEqual(await rounds(page),[['我：问题一','答：答一']]);
+    assert.deepEqual(await rounds(page),[['问题一','答一']]);
     await askAndWait(page,'问题二');
-    assert.deepEqual(await rounds(page),[['我：问题一','答：答一'],['我：问题二','答：答二']]);
+    assert.deepEqual(await rounds(page),[['问题一','答一'],['问题二','答二']]);
     assert.deepEqual(asks[1],{...body(S1_WORDS,2,4),analysis:analysisChunks(S1_PART).join(''),history:[{q:'问题一',a:'答一'}],question:'问题二'});
     // The word card's 「在本句中的作用」 on another sentence: a new sentence (conversation cleared), analysed as a part directly.
     await tap(page,tok(page,B,4));
@@ -1434,14 +1441,14 @@ for(const device of NEWS_DEVICES) {
     await round.locator('.news-error-line').waitFor();
     assert.equal(await round.locator('.news-error-line').innerText(),'模型生成失败（追问）：模型排队中，请稍后重试');
     assert.deepEqual(await styleOf(round.locator('.news-error-line'),'color'),[RED]);
-    assert.equal(await round.locator('.news-chat-q').innerText(),'我：这句是什么意思？');
+    assert.equal(await round.locator('.news-chat-q').innerText(),'这句是什么意思？');
     await round.locator('.news-error-retry').click();
     await round.locator('.news-error-line',{hasText:'CodeBuddy 网关 中途断开'}).waitFor();
-    assert.equal(await round.locator('.news-chat-a').innerText(),'答：答到一半');
+    assert.equal(await round.locator('.news-chat-a').innerText(),'答到一半');
     assert.equal(await round.locator('.news-error-line').innerText(),'推送到网页失败（追问）：CodeBuddy 网关 中途断开');
     await round.locator('.news-error-retry').click();
     await answered(page,1);
-    assert.deepEqual(await rounds(page),[['我：这句是什么意思？','答：完整回答']]);
+    assert.deepEqual(await rounds(page),[['这句是什么意思？','完整回答']]);
     assert.equal(await panel(page).locator('.news-chat .news-error').count(),0);
     assert.deepEqual(asks.map(item=>[item.question,item.history.length,item.tokens.join('')]),
       [['这句是什么意思？',0,S2_TEXT],['这句是什么意思？',0,S2_TEXT],['这句是什么意思？',0,S2_TEXT]]);
@@ -1456,9 +1463,10 @@ for(const device of NEWS_DEVICES) {
     const waiting=async question=>{
       await askQuestion(page,question);
       const round=panel(page).locator('.news-chat-round.is-pending');
-      assert.equal(await round.locator('.news-chat-q').innerText(),'我：'+question);
+      assert.equal(await round.locator('.news-chat-q').innerText(),question);
       assert.equal(await round.locator('.news-progress').innerText(),'分析完成后发送…');
-      assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),true);
+      assert.equal(await panel(page).locator('.news-ask-send').getAttribute('data-mode'),'stop');
+      assert.equal(await panel(page).locator('.news-ask-send').isDisabled(),false);
     };
     // First analysis of the sentence, still streaming.
     await pressSentence(page,A);
@@ -1468,7 +1476,7 @@ for(const device of NEWS_DEVICES) {
     await page.waitForTimeout(500);
     assert.equal(asks.length,0,'nothing is sent before the analysis is done');
     await answered(page,1);
-    assert.deepEqual(await rounds(page),[['我：问题一','答：答一']]);
+    assert.deepEqual(await rounds(page),[['问题一','答一']]);
     assert.equal(asks[0].analysis,analysisChunks(S1_WHOLE).join(''));
     assert.ok((await hubRequests(tmp))[1].messages[0].content.includes(analysisChunks(S1_WHOLE).join('')));
     // After a part change the conversation is kept and the question waits for the part's analysis.
@@ -1511,9 +1519,9 @@ test('a long answer is cut to the server limit when it is sent back as history',
   await pressSentence(page,A);
   await analysisDone(page);
   await askAndWait(page,'问题一');
-  assert.equal((await rounds(page))[0][1].length,'答：'.length+4500);
+  assert.equal((await rounds(page))[0][1].length,4500);
   await askAndWait(page,'问题二');
-  assert.deepEqual(await rounds(page).then(list=>list[1]),['我：问题二','答：好的。']);
+  assert.deepEqual(await rounds(page).then(list=>list[1]),['问题二','好的。']);
   assert.equal(asks[1].history[0].a,'あ'.repeat(4000));
   assert.equal(await panel(page).locator('.news-chat .news-error').count(),0);
 },{hub:[analyzeStep(S1_WHOLE),['chunks',['あ'.repeat(4500)],0],['chunks',['好的。'],0]],select:'Auto'}));

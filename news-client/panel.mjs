@@ -1,6 +1,6 @@
-// The analysis panel on the news page: what a sentence (or a part of it) means, then a conversation
-// about it. It lives in the <jlpt-news> shadow root's layer and listens to reader.mjs's events on
-// document:
+// The analysis panel on the news page: what a sentence (or a part of it) means, then a Gemini-style
+// conversation about it. It lives in the <jlpt-news> shadow root's layer and listens to reader.mjs's
+// events on document:
 //   jlpt:select-sentence {sentenceId}            analyse the whole sentence
 //   jlpt:select-part {sentenceId, start, end}    analyse that part (the word card may name another sentence)
 //
@@ -29,14 +29,146 @@ const MAX_HISTORY_TEXT = 4000;
 const MAX_ANALYSIS = 20000;
 const MAX_PARAGRAPH = 4000;
 const WIDE = matchMedia('(min-width: 900px) and (orientation: landscape)');
+const COARSE = matchMedia('(pointer: coarse)');
 const OPEN_PX = 60;  // upward drag on the handle that opens the sheet to full screen
 const CLOSE_PX = 80; // downward drag that closes it (or, from full screen, returns it to half height)
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
 function node(tag, className, text) {
   const element = document.createElement(tag);
   if (className) element.className = className;
   if (text !== undefined) element.textContent = text;
   return element;
+}
+
+function svg(className, viewBox, build) {
+  const el = document.createElementNS(SVG_NS, 'svg');
+  if (className) el.setAttribute('class', className);
+  el.setAttribute('viewBox', viewBox);
+  el.setAttribute('aria-hidden', 'true');
+  el.setAttribute('focusable', 'false');
+  build(el);
+  return el;
+}
+
+function svgEl(tag, attrs) {
+  const el = document.createElementNS(SVG_NS, tag);
+  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+  return el;
+}
+
+let sparkleSeq = 0;
+function sparkleIcon() {
+  const gid = `jlpt-sp-${++sparkleSeq}`;
+  return svg('news-chat-sparkle', '0 0 24 24', root => {
+    const defs = svgEl('defs', {});
+    const grad = svgEl('linearGradient', {id: gid, x1: '0%', y1: '0%', x2: '100%', y2: '100%'});
+    grad.append(
+      svgEl('stop', {offset: '0%', 'stop-color': 'var(--chat-sparkle-1)'}),
+      svgEl('stop', {offset: '100%', 'stop-color': 'var(--chat-sparkle-2)'}),
+    );
+    defs.append(grad);
+    root.append(
+      defs,
+      svgEl('path', {
+        d: 'M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z',
+        fill: `url(#${gid})`,
+      }),
+    );
+  });
+}
+
+function sendIcon() {
+  return svg('news-icon-send', '0 0 24 24', root => {
+    root.append(svgEl('path', {
+      d: 'M12 19V5M5 12l7-7 7 7',
+      fill: 'none',
+      stroke: 'currentColor',
+      'stroke-width': '2.2',
+      'stroke-linecap': 'round',
+      'stroke-linejoin': 'round',
+    }));
+  });
+}
+
+function stopIcon() {
+  return svg('news-icon-stop', '0 0 24 24', root => {
+    root.append(svgEl('rect', {x: '6.5', y: '6.5', width: '11', height: '11', rx: '2.5', fill: 'currentColor'}));
+  });
+}
+
+function copyIcon() {
+  return svg('news-icon-copy', '0 0 24 24', root => {
+    root.append(
+      svgEl('rect', {
+        x: '9', y: '9', width: '11', height: '11', rx: '2',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
+      }),
+      svgEl('path', {
+        d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
+        fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round',
+      }),
+    );
+  });
+}
+
+function checkIcon() {
+  return svg('news-icon-check', '0 0 24 24', root => {
+    root.append(svgEl('path', {
+      d: 'M5 12.5l4.5 4.5L19 7.5',
+      fill: 'none', stroke: 'currentColor', 'stroke-width': '2.1',
+      'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+    }));
+  });
+}
+
+function legacyCopy(text) {
+  const previousFocus = document.activeElement;
+  const field = Object.assign(document.createElement('textarea'), {value: text});
+  field.setAttribute('readonly', '');
+  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
+  document.body.append(field);
+  field.select();
+  try {
+    return document.execCommand('copy');
+  } finally {
+    field.remove();
+    previousFocus?.focus?.({preventScroll: true});
+  }
+}
+
+const copyTimers = new WeakMap();
+let lastCopyMessage = '';
+
+async function copyAnswer(button, tip, getText) {
+  const text = (getText() || '').trim();
+  if (!text) return;
+  let ok = false;
+  try {
+    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
+      await navigator.clipboard.writeText(text);
+      ok = true;
+    } else {
+      ok = legacyCopy(text);
+    }
+  } catch {
+    try { ok = legacyCopy(text); } catch { ok = false; }
+  }
+  clearTimeout(copyTimers.get(button));
+  button.removeAttribute('data-copied');
+  button.removeAttribute('data-failed');
+  let message = ok ? '已复制' : '复制失败';
+  if (message === lastCopyMessage) message += '\u00A0';
+  lastCopyMessage = message;
+  tip.textContent = '';
+  void button.offsetWidth;
+  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
+  requestAnimationFrame(() => { tip.textContent = message; });
+  copyTimers.set(button, setTimeout(() => {
+    button.removeAttribute('data-copied');
+    button.removeAttribute('data-failed');
+    tip.textContent = '';
+  }, 1800));
 }
 
 function section(name, label) {
@@ -81,16 +213,29 @@ export function mountPanel(layer, marker) {
   const chatList = node('div', 'news-chat');
   chat.append(chatList);
   chat.hidden = true;
+
+  // Gemini-style floating capsule composer with auto-growing multiline textarea + Send/Stop button.
   const form = node('form', 'news-ask');
-  const input = node('input', 'news-ask-input');
-  input.type = 'text';
+  const composer = node('div', 'news-ask-box');
+  const fieldWrap = node('div', 'news-ask-field');
+  fieldWrap.dataset.replicatedValue = '';
+  const inputId = 'jlpt-news-ask-input';
+  const inputLabel = node('label', 'news-sr-only', '追问');
+  inputLabel.setAttribute('for', inputId);
+  const input = node('textarea', 'news-ask-input');
+  input.id = inputId;
+  input.rows = 1;
   input.placeholder = '想问什么…';
   input.maxLength = 500;
-  input.enterKeyHint = 'send';
-  input.setAttribute('aria-label', '追问');
-  const send = node('button', 'news-ask-send', '发送');
-  send.type = 'submit';
-  form.append(input, send);
+  input.enterKeyHint = COARSE.matches ? 'enter' : 'send';
+  fieldWrap.append(input);
+  const send = node('button', 'news-ask-send');
+  send.type = 'button';
+  send.dataset.mode = 'send';
+  send.setAttribute('aria-label', '发送');
+  send.append(sendIcon(), stopIcon());
+  composer.append(inputLabel, fieldWrap, send);
+  form.append(composer);
   root.append(head, body, form);
   layer.append(root);
 
@@ -99,8 +244,54 @@ export function mountPanel(layer, marker) {
   let analyzing = null;  // its AbortController
   let askRun = 0;        // number of the current answer stream
   let asking = null;     // its AbortController
+  let activeAsk = null;  // {question, round, reply, text, answer, slot, actions, stopTag}
   let pending = null;    // the round element of a question not yet answered (or failed)
   let queued = null;     // a question waiting for the running analysis to end
+  let followScroll = true;
+
+  const isNearBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight <= 48;
+  body.addEventListener('scroll', () => { followScroll = isNearBottom(); }, {passive: true});
+  const scrollChatToBottom = (force = false) => {
+    if (force) followScroll = true;
+    if (!followScroll) return;
+    body.scrollTop = body.scrollHeight;
+  };
+
+  const syncFieldSize = () => {
+    fieldWrap.dataset.replicatedValue = input.value;
+  };
+
+  const syncSendButton = () => {
+    const busy = Boolean(asking || queued !== null);
+    if (busy) {
+      send.dataset.mode = 'stop';
+      send.disabled = false;
+      send.setAttribute('aria-label', '停止生成');
+    } else {
+      send.dataset.mode = 'send';
+      send.disabled = !input.value.trim();
+      send.setAttribute('aria-label', '发送');
+    }
+  };
+  syncSendButton();
+
+  input.addEventListener('input', () => {
+    syncFieldSize();
+    syncSendButton();
+  });
+
+  // IME-safe Enter-to-submit on desktop/hardware keyboards; touch devices keep newline + Send button.
+  input.addEventListener('keydown', event => {
+    if (event.key !== 'Enter' || event.shiftKey || COARSE.matches) return;
+    if (event.isComposing || event.keyCode === 229) return;
+    event.preventDefault();
+    submitQuestion();
+  });
+
+  send.addEventListener('click', () => {
+    if (send.dataset.mode === 'stop') stopByUser();
+    else submitQuestion();
+  });
 
   const layout = () => {
     const open = !root.hidden;
@@ -246,21 +437,46 @@ export function mountPanel(layer, marker) {
     if (state && marker.sentence(state.sentenceId)) analyze();
   }
 
-  // ---- Questions ----
-  function roundNode(question) {
+  // ---- Questions (Gemini-style conversation) ----
+  function roundNode(question, initialAnswer = '') {
     const round = node('div', 'news-chat-round');
-    round.append(node('p', 'news-chat-q', `我：${question}`));
-    const answer = node('p', 'news-chat-a', '答：');
-    const text = node('span', 'news-chat-text');
+    const qRow = node('div', 'news-chat-q-row');
+    qRow.append(node('div', 'news-chat-q', question));
+
+    const replyWrap = node('div', 'news-chat-reply');
+    const avatar = node('div', 'news-chat-avatar');
+    avatar.append(sparkleIcon());
+    const content = node('div', 'news-chat-body');
+    const answer = node('div', 'news-chat-a');
+    const text = node('span', 'news-chat-text', initialAnswer);
     answer.append(text);
-    round.append(answer);
-    return {round, answer, text};
+    answer.hidden = !initialAnswer;
+
+    const actions = node('div', 'news-chat-actions');
+    const copyWrap = node('span', 'news-chat-copy-wrap');
+    const copyBtn = node('button', 'news-chat-copy');
+    copyBtn.type = 'button';
+    copyBtn.setAttribute('aria-label', '复制回答');
+    copyBtn.append(copyIcon(), checkIcon());
+    const copyTip = node('span', 'news-chat-copy-tip');
+    copyTip.setAttribute('role', 'status');
+    copyBtn.addEventListener('click', () => copyAnswer(copyBtn, copyTip, () => text.textContent));
+    copyWrap.append(copyBtn, copyTip);
+    const stopTag = node('span', 'news-chat-stopped', '已停止生成');
+    stopTag.hidden = true;
+    actions.append(copyWrap, stopTag);
+    actions.hidden = !initialAnswer;
+
+    content.append(answer, actions);
+    replyWrap.append(avatar, content);
+    round.append(qRow, replyWrap);
+    return {round, content, answer, text, actions, stopTag};
   }
 
   function renderChat() {
-    chatList.replaceChildren(...state.history.map(({q, a}) => {
-      const {round, text} = roundNode(q);
-      text.textContent = a;
+    chatList.replaceChildren(...state.history.map(({q, a, stopped}) => {
+      const {round, stopTag} = roundNode(q, a);
+      if (stopped) stopTag.hidden = false;
       return round;
     }));
     chat.hidden = !state.history.length;
@@ -269,29 +485,66 @@ export function mountPanel(layer, marker) {
   function stopAsking() {
     asking?.abort();
     asking = null;
+    activeAsk = null;
     queued = null;
     askRun++;
     pending?.remove();
     pending = null;
-    send.disabled = false;
     if (state) chat.hidden = !state.history.length;
+    syncSendButton();
+  }
+
+  // User tapped the Stop button while queued or streaming.
+  function stopByUser() {
+    if (queued !== null) {
+      const unsent = queued;
+      stopAsking();
+      if (!input.value.trim()) {
+        input.value = unsent;
+        syncFieldSize();
+        syncSendButton();
+      }
+      return;
+    }
+    if (!asking || !activeAsk) return;
+    const snap = activeAsk;
+    asking.abort();
+    asking = null;
+    activeAsk = null;
+    askRun++;
+    if (snap.reply.trim()) {
+      state.history.push({q: snap.question, a: snap.reply, stopped: true});
+      snap.round.classList.remove('is-pending', 'is-streaming');
+      snap.slot.remove();
+      snap.actions.hidden = false;
+      snap.stopTag.hidden = false;
+      pending = null;
+    } else {
+      pending?.remove();
+      pending = null;
+      if (state) chat.hidden = !state.history.length;
+      if (!input.value.trim()) {
+        input.value = snap.question;
+        syncFieldSize();
+      }
+    }
+    syncSendButton();
   }
 
   // Shows the question at once; it is sent when the running analysis ends (sendQueued).
   function queue(question) {
     stopAsking();
-    const {round, answer} = roundNode(question);
+    const {round, content} = roundNode(question);
     round.classList.add('is-pending');
-    answer.hidden = true;
     const slot = node('div', 'news-chat-slot');
     slot.append(progressLine('分析完成后发送…'));
-    round.append(slot);
+    content.append(slot);
     pending = round;
     queued = question;
     chatList.append(round);
     chat.hidden = false;
-    send.disabled = true;
-    round.scrollIntoView({block: 'nearest'});
+    syncSendButton();
+    scrollChatToBottom(true);
   }
 
   function sendQueued() {
@@ -306,40 +559,51 @@ export function mountPanel(layer, marker) {
     const live = () => run === askRun && !controller.signal.aborted;
     const analysis = cut(state.analysisText, MAX_ANALYSIS);
     const history = state.history.slice(-MAX_ROUNDS).map(({q, a}) => ({q: cut(q, MAX_HISTORY_TEXT), a: cut(a, MAX_HISTORY_TEXT)}));
-    const {round, answer, text} = roundNode(question);
+    const {round, content, answer, text, actions, stopTag} = roundNode(question);
     round.classList.add('is-pending');
     const slot = node('div', 'news-chat-slot');
     const progress = progressLine('正在发送…');
     slot.append(progress);
-    round.append(slot);
+    content.append(slot);
     pending = round;
+    const currentAsk = activeAsk = {question, round, reply: '', text, answer, slot, actions, stopTag};
     chatList.append(round);
     chat.hidden = false;
-    send.disabled = true;
-    round.scrollIntoView({block: 'nearest'});
-    let reply = '';
+    syncSendButton();
+    scrollChatToBottom(true);
     const finish = () => {
       asking = null;
-      send.disabled = false;
+      if (activeAsk === currentAsk) activeAsk = null;
+      syncSendButton();
     };
     const handlers = {
       progress(data) { progress.textContent = data.text; },
       delta(data) {
-        reply += data.text || '';
-        text.textContent = reply;
-        progress.remove();
+        currentAsk.reply += data.text || '';
+        if (currentAsk.reply) {
+          answer.hidden = false;
+          round.classList.add('is-streaming');
+          text.textContent = currentAsk.reply;
+          progress.remove();
+          scrollChatToBottom(false);
+        }
       },
       done() {
-        state.history.push({q: question, a: reply});
-        round.classList.remove('is-pending');
+        state.history.push({q: question, a: currentAsk.reply});
+        round.classList.remove('is-pending', 'is-streaming');
         slot.remove();
+        actions.hidden = !currentAsk.reply.trim();
         pending = null;
         finish();
+        scrollChatToBottom(false);
       },
       error(data) {
-        if (!reply) answer.hidden = true;
+        round.classList.remove('is-streaming');
+        round.classList.add('is-error');
+        if (!currentAsk.reply) answer.hidden = true;
         slot.replaceChildren(errorLine(data, () => { if (state && pending === round) ask(question); }));
         finish();
+        scrollChatToBottom(false);
       },
     };
     streamSSE('/api/news/ask', {...selectionBody(), analysis, history, question}, {
@@ -352,13 +616,18 @@ export function mountPanel(layer, marker) {
     });
   }
 
-  form.addEventListener('submit', event => {
-    event.preventDefault();
+  function submitQuestion() {
     const question = input.value.trim();
     if (!state || !question || asking || queued !== null) return;
     input.value = '';
+    syncFieldSize();
     if (state.analysis === 'running') queue(question);
     else ask(question);
+  }
+
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    submitQuestion();
   });
 
   // ---- Opening and closing ----
@@ -413,6 +682,8 @@ export function mountPanel(layer, marker) {
     chatList.replaceChildren();
     chat.hidden = true;
     input.value = '';
+    syncFieldSize();
+    syncSendButton();
     root.hidden = true;
     root.classList.remove('is-full', 'is-dragging');
     root.style.removeProperty('--sheet-height');
