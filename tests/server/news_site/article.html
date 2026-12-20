@@ -1,0 +1,80 @@
+<!doctype html>
+<!-- Query parameters: ?missing=1 removes the body at DOMContentLoaded; ?rerender=<ms> puts the original
+     body markup back after <ms>; ?long=1 replaces the body with 250 paragraphs; ?mismatch=1 adds a
+     paragraph with ズレ, which the fixture tokenizes wrongly on purpose; ?repeat=1 adds one paragraph
+     twice; ?vanish=<ms> swaps the body for a placeholder after <ms> and renders it back 300 ms later;
+     ?hangload=1 adds an image that answers only after 6 s, which holds the `load` event back. -->
+<html lang="ja">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>台風が島に接近 - サンプルニュース</title>
+<style>
+  body { font: 16px/1.7 sans-serif; margin: 0 auto; max-width: 640px; padding: 12px; }
+  .article_body p { margin: 0 0 1em; }
+  figure { margin: 0 0 1em; }
+</style>
+</head>
+<body>
+<article>
+<h1>台風は強い勢力で島に接近</h1>
+<div class="article_body">
+<p>台風は強い勢力で<a href="/search?q=島">島</a>に接近するおそれがあります。<a href="/search?q=気象庁">気象庁</a>は早めの準備を呼びかけました。</p>
+<p>港に並ぶ船は、<b>気</b>象庁の発表を受けて避難しました。</p>
+<p>一行目です。<br>二行目です。<br>三行目です。</p>
+<p>全角　空白と&nbsp;不間断空白があります。😀 絵文字も含みます。</p>
+<figure><a href="/photo/1"><figcaption>港に並ぶ船（11月9日撮影）</figcaption></a></figure>
+<p>雨は10日から降り、最後の段落です。</p>
+</div>
+</article>
+<script>
+(function () {
+  var params = new URLSearchParams(location.search);
+  var body = function () { return document.querySelector('.article_body'); };
+  if (params.get('mismatch') === '1') {
+    // Second paragraph of the body; the browser fixture's tokenizer gets this one wrong.
+    var first = body() && body().querySelector('p');
+    if (first) first.insertAdjacentHTML('afterend', '<p>ここで分詞がズレます。</p>');
+  }
+  if (params.get('repeat') === '1') {
+    // The same paragraph twice at the end of the body (like a repeated caption).
+    var last = body();
+    if (last) last.insertAdjacentHTML('beforeend', '<p>同じ文です。</p><p>同じ文です。</p>');
+  }
+  if (params.get('hangload') === '1') {
+    document.write('<img src="/hang" width="1" height="1" alt="">');
+  }
+  var html = body() && body().innerHTML;
+  if (params.get('vanish')) {
+    // Like a Suspense fallback: the body is swapped for an empty placeholder, then rendered
+    // again inside it 300 ms later.
+    setTimeout(function () {
+      var el = body();
+      if (!el) return;
+      var holder = document.createElement('div');
+      holder.className = 'placeholder';
+      el.replaceWith(holder);
+      setTimeout(function () { holder.innerHTML = '<div class="article_body">' + html + '</div>'; }, 300);
+    }, Number(params.get('vanish')));
+  }
+  if (params.get('missing') === '1') {
+    document.addEventListener('DOMContentLoaded', function () { var el = body(); if (el) el.remove(); });
+  }
+  if (params.get('rerender')) {
+    setTimeout(function () { var el = body(); if (el) el.innerHTML = html; }, Number(params.get('rerender')));
+  }
+  if (params.get('long') === '1') {
+    document.addEventListener('DOMContentLoaded', function () {
+      var el = body();
+      if (!el) return;
+      var out = [];
+      for (var i = 1; i <= 250; i++) {
+        out.push('<p>第' + i + '段落。台風は強い勢力で島に接近するおそれがあります。気象庁は早めの準備を呼びかけました。港に並ぶ船は避難し、雨は10日から降ります。この段落は長い記事を試すために作られました。</p>');
+      }
+      el.innerHTML = out.join('');
+    });
+  }
+})();
+</script>
+</body>
+</html>

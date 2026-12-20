@@ -1,0 +1,23 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>登录 · JLPT 新闻阅读</title>
+  <link rel="stylesheet" href="/site.css">
+  <script type="module" src="/login.mjs"></script>
+</head>
+<body>
+  <main class="login panel">
+    <p class="eyebrow">JLPT · 新闻阅读服务</p>
+    <h1>登录</h1>
+    <p class="muted">输入服务密码以查看脚本安装入口与学习记录。</p>
+    <form id="login-form">
+      <label for="password">服务密码</label>
+      <input id="password" type="password" autocomplete="current-password" required>
+      <button class="primary" type="submit">登录</button>
+      <p id="error" role="alert" hidden></p>
+    </form>
+  </main>
+</body>
+</html>
