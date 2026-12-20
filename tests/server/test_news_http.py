@@ -425,6 +425,75 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(events[-2], ('extra', {'text': '完全没有标签的回答'}))
         self.assertEqual(events[-1][1]['stage'], 'format')
 
+    def test_analyze_cached_second_call_hits_no_hub_and_keys_by_model_effort_and_selection(self):
+        models = [
+            {'id': 'DeepSeek-Flash', 'name': 'DeepSeek-Flash', 'reasoning_supported_efforts': ['low', 'high']},
+            {'id': 'DeepSeek-V4-Pro', 'name': 'DeepSeek-V4-Pro'},
+        ]
+        self.use(script=[
+            ('chunks', ANALYSIS, 0),
+            ('chunks', ['<analysis><translation>整句译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><translation>高思考译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><translation>Pro模型译文</translation></analysis>'], 0),
+        ], models=models)
+        self.login()
+
+        # First call hits the hub; second identical call hits cache with zero extra hub calls.
+        first = self.sse('/api/news/analyze', self.analyze_body(0, 1))
+        second = self.sse('/api/news/analyze', self.analyze_body(0, 1))
+        self.assertEqual(len(self.fake.requests), 1)
+        self.assertEqual([e for e in first if e[0] != 'progress'], second)
+        self.assertNotIn('progress', [n for n, _ in second])
+
+        # Different selection (whole sentence) misses cache.
+        whole = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(len(self.fake.requests), 2)
+        self.assertEqual(dict(whole)['translation']['text'], '整句译文')
+
+        # Changing thinking effort misses cache.
+        self.json('/api/news/settings', {'effort': 'high'})
+        high = self.sse('/api/news/analyze', self.analyze_body(0, 1))
+        self.assertEqual(len(self.fake.requests), 3)
+        self.assertEqual(dict(high)['translation']['text'], '高思考译文')
+
+        # Changing model misses cache.
+        self.json('/api/news/settings', {'model': 'DeepSeek-V4-Pro'})
+        pro = self.sse('/api/news/analyze', self.analyze_body(0, 1))
+        self.assertEqual(len(self.fake.requests), 4)
+        self.assertEqual(dict(pro)['translation']['text'], 'Pro模型译文')
+
+    def test_analyze_failures_are_not_cached_and_cache_expires_after_1_day(self):
+        now = [1_800_000_000.0]
+        self.use(script=[
+            ('chunks', ['完全没有标签的回答'], 0),
+            ('cut_after', ['<analysis><translation>半截'], 0),
+            ('chunks', ['<analysis><translation>第一天译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><translation>第二天译文</translation></analysis>'], 0),
+        ])
+        self.svc.store.now = lambda: now[0]
+        self.login()
+
+        err1 = self.sse('/api/news/analyze', self.analyze_body())[-1]
+        self.assertEqual((err1[0], err1[1]['stage']), ('error', 'format'))
+        err2 = self.sse('/api/news/analyze', self.analyze_body())[-1]
+        self.assertEqual((err2[0], err2[1]['stage']), ('error', 'stream'))
+
+        day1 = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(day1)['translation']['text'], '第一天译文')
+        self.assertEqual(len(self.fake.requests), 3)
+
+        # Within 1 day: served from cache.
+        now[0] += 86400 - 10
+        cached = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(cached)['translation']['text'], '第一天译文')
+        self.assertEqual(len(self.fake.requests), 3)
+
+        # After 1 day: cache expired, calls hub again.
+        now[0] += 20
+        day2 = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(day2)['translation']['text'], '第二天译文')
+        self.assertEqual(len(self.fake.requests), 4)
+
     def test_bad_selection_bodies_are_400(self):
         self.use()
         self.login()

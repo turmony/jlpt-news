@@ -7,6 +7,7 @@ stream become an `error` event; each one is logged to stderr as
 `request_id stage reason location url` (never passwords, cookies or API keys).
 """
 import contextlib
+import hashlib
 import json
 import sys
 import threading
@@ -15,7 +16,15 @@ import time
 from .llm import Hub, R_UNAVAILABLE
 from .news_errors import NewsError
 from .news_jobs import ClientGone, JobBoard
-from .news_prompts import MAX_HISTORY_ROUNDS, analysis_messages, ask_messages, gloss_messages, vocab_rank_messages
+from .news_prompts import (
+    ANALYSIS_TEMPLATE,
+    MAX_HISTORY_ROUNDS,
+    PRINCIPLES,
+    analysis_messages,
+    ask_messages,
+    gloss_messages,
+    vocab_rank_messages,
+)
 from .news_store import DEFAULT_PROVIDER, NewsStore
 from .news_text import TokenizerUnavailable, to_sentences
 from .news_vocab import MAX_CANDIDATES, VocabBridge
@@ -41,6 +50,7 @@ PROVIDERS = (
 )
 _PROVIDER_BY_ID = {pid: (label, gw) for pid, label, gw in PROVIDERS}
 DEFAULT_MODELS = {'codebuddy': 'global:hy4flash-free'}
+ANALYSIS_PROMPT_HASH = hashlib.sha256(f'{PRINCIPLES}\n{ANALYSIS_TEMPLATE}'.encode('utf-8')).hexdigest()[:16]
 
 
 def client_error(reason):
@@ -304,6 +314,15 @@ class NewsService:
     def _glossary_key(provider, model):
         return f'{provider}:{model}'
 
+    @staticmethod
+    def _analysis_cache_key(provider, model, effort, paragraph, sentence, selection):
+        payload = json.dumps(
+            [provider, model, effort or '', ANALYSIS_PROMPT_HASH, paragraph, sentence, selection],
+            ensure_ascii=False,
+            separators=(',', ':'),
+        )
+        return hashlib.sha256(payload.encode('utf-8')).hexdigest()
+
     @contextlib.contextmanager
     def _slot(self, emit=None):
         """At most MODEL_SLOTS model requests at once; queued streams are told so and pinged."""
@@ -540,7 +559,18 @@ class NewsService:
     def analyze(self, paragraph, tokens, start, end, emit):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
-            _provider, hub, model, effort = self._model()
+            provider, hub, model, effort = self._model()
+            cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection)
+            cached = self.store.analysis_get(cache_key)
+            if cached is not None:
+                replay_parser = AnalysisParser()
+                cached_events = replay_parser.feed(cached) + replay_parser.close()
+                if any(name != 'extra' for name, _ in cached_events):
+                    for name, data in cached_events:
+                        emit(name, data)
+                    emit('done', {'analysis_text': cached})
+                    return
+
             parser = AnalysisParser()
             parts = []
             sections = [0]
@@ -562,7 +592,9 @@ class NewsService:
             send(parser.close())
             if not sections[0]:
                 raise NewsError('format', '回复不符合分析模板')
-            emit('done', {'analysis_text': ''.join(parts)})
+            analysis_text = ''.join(parts)
+            self.store.analysis_put(cache_key, analysis_text)
+            emit('done', {'analysis_text': analysis_text})
 
     def ask(self, paragraph, tokens, start, end, analysis_text, history, question, emit):
         with _located('追问'):

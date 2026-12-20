@@ -3,8 +3,9 @@ import tempfile
 import threading
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from server.news_store import GLOSS_TTL, NewsStore
+from server.news_store import ANALYSIS_TTL, GLOSS_TTL, NewsStore
 
 
 class Clock:
@@ -22,19 +23,46 @@ class StoreTests(unittest.TestCase):
         self.clock = Clock()
         self.store = NewsStore(Path(self.tmp.name), now=self.clock)
 
-    def test_glossary_expires_after_30_days_and_is_keyed_by_model(self):
+    def test_glossary_expires_after_7_days_and_is_keyed_by_model(self):
+        self.assertEqual(GLOSS_TTL, 7 * 86400)
         self.store.glossary_put('m1', '走る', '動詞', 'run')
         self.store.glossary_put('m2', '走る', '動詞', 'dash')
         self.assertEqual(self.store.glossary_get('m1', '走る', '動詞'), 'run')
         self.assertEqual(self.store.glossary_get('m2', '走る', '動詞'), 'dash')
         self.assertIsNone(self.store.glossary_get('m3', '走る', '動詞'))
         self.assertIsNone(self.store.glossary_get('m1', '走る', '名詞'))
-        self.clock.t += GLOSS_TTL + 1
+        self.clock.t += GLOSS_TTL - 1
+        self.assertEqual(self.store.glossary_get('m1', '走る', '動詞'), 'run')
+        self.clock.t += 2
         self.assertIsNone(self.store.glossary_get('m1', '走る', '動詞'))
         self.store.glossary_put('m2', '走る', '動詞', 'fresh')
         self.store.cleanup()
         self.assertEqual(self.store.glossary_get('m2', '走る', '動詞'), 'fresh')
         self.assertIsNone(self.store.glossary_get('m1', '走る', '動詞'))
+
+    def test_analysis_cache_expires_after_1_day_and_caps_entries(self):
+        self.assertEqual(ANALYSIS_TTL, 86400)
+        self.store.analysis_put('k1', '<analysis><translation>译文1</translation></analysis>')
+        self.assertEqual(self.store.analysis_get('k1'), '<analysis><translation>译文1</translation></analysis>')
+        self.assertIsNone(self.store.analysis_get('missing'))
+        self.clock.t += ANALYSIS_TTL - 1
+        self.assertEqual(self.store.analysis_get('k1'), '<analysis><translation>译文1</translation></analysis>')
+        self.clock.t += 2
+        self.assertIsNone(self.store.analysis_get('k1'))
+        self.store.analysis_put('k2', '<analysis><translation>译文2</translation></analysis>')
+        self.store.cleanup()
+        self.assertIsNone(self.store.analysis_get('k1'))
+        self.assertEqual(self.store.analysis_get('k2'), '<analysis><translation>译文2</translation></analysis>')
+
+        with mock.patch('server.news_store.ANALYSIS_MAX_ENTRIES', 3):
+            for i in range(1, 6):
+                self.clock.t += 10
+                self.store.analysis_put(f'cap-{i}', f'<translation>{i}</translation>')
+        self.assertIsNone(self.store.analysis_get('k2'))
+        self.assertIsNone(self.store.analysis_get('cap-1'))
+        self.assertIsNone(self.store.analysis_get('cap-2'))
+        for i in (3, 4, 5):
+            self.assertEqual(self.store.analysis_get(f'cap-{i}'), f'<translation>{i}</translation>')
 
     def test_cleanup_removes_legacy_article_dirs_and_keeps_settings(self):
         news = Path(self.tmp.name) / 'news'
@@ -77,6 +105,8 @@ class StoreTests(unittest.TestCase):
                 for i in range(30):
                     self.store.glossary_put('m', 'w%d' % n, 'p', str(i))
                     self.store.glossary_get('m', 'w%d' % n, 'p')
+                    self.store.analysis_put('k%d' % n, '<translation>%d</translation>' % i)
+                    self.store.analysis_get('k%d' % n)
                     self.store.cleanup()
             except Exception as e:  # pragma: no cover
                 errors.append(e)

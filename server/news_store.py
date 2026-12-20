@@ -1,4 +1,4 @@
-"""Glossary and settings storage for the news reader, with expiry cleanup."""
+"""Glossary, analysis cache and settings storage for the news reader, with expiry cleanup."""
 import contextlib
 import json
 import os
@@ -9,7 +9,9 @@ import threading
 import time
 from pathlib import Path
 
-GLOSS_TTL = 30 * 86400
+GLOSS_TTL = 7 * 86400
+ANALYSIS_TTL = 86400
+ANALYSIS_MAX_ENTRIES = 1000
 
 ID_RE = re.compile(r'[0-9a-f]{8,64}')   # names of the article folders older versions kept
 DEFAULT_PROVIDER = 'codebuddy'
@@ -28,6 +30,9 @@ class NewsStore:
             db.execute('CREATE TABLE IF NOT EXISTS glossary ('
                        'model TEXT NOT NULL, lemma TEXT NOT NULL, pos TEXT NOT NULL, '
                        'meaning TEXT NOT NULL, ts REAL NOT NULL, PRIMARY KEY (model, lemma, pos))')
+            db.execute('CREATE TABLE IF NOT EXISTS analysis_cache ('
+                       'cache_key TEXT PRIMARY KEY, analysis_text TEXT NOT NULL, ts REAL NOT NULL)')
+            db.execute('CREATE INDEX IF NOT EXISTS idx_analysis_cache_ts ON analysis_cache (ts)')
 
     # --- helpers -------------------------------------------------------
     @contextlib.contextmanager
@@ -63,6 +68,32 @@ class NewsStore:
         with self._db() as db:
             db.execute('INSERT OR REPLACE INTO glossary (model, lemma, pos, meaning, ts) '
                        'VALUES (?, ?, ?, ?, ?)', (model, lemma, pos, meaning, self.now()))
+
+    # --- analysis cache ------------------------------------------------
+    def analysis_get(self, cache_key):
+        with self._db() as db:
+            row = db.execute('SELECT analysis_text, ts FROM analysis_cache WHERE cache_key=?',
+                             (cache_key,)).fetchone()
+        if row is None or self.now() - row[1] > ANALYSIS_TTL:
+            return None
+        return row[0]
+
+    def analysis_put(self, cache_key, analysis_text):
+        now = self.now()
+        with self._db() as db:
+            db.execute('INSERT OR REPLACE INTO analysis_cache (cache_key, analysis_text, ts) '
+                       'VALUES (?, ?, ?)', (cache_key, analysis_text, now))
+            count = db.execute('SELECT COUNT(*) FROM analysis_cache').fetchone()[0]
+            if count > ANALYSIS_MAX_ENTRIES:
+                db.execute('DELETE FROM analysis_cache WHERE ts < ?', (now - ANALYSIS_TTL,))
+                count = db.execute('SELECT COUNT(*) FROM analysis_cache').fetchone()[0]
+                if count > ANALYSIS_MAX_ENTRIES:
+                    overflow = count - ANALYSIS_MAX_ENTRIES
+                    db.execute(
+                        'DELETE FROM analysis_cache WHERE cache_key IN ('
+                        'SELECT cache_key FROM analysis_cache ORDER BY ts ASC LIMIT ?)',
+                        (overflow,),
+                    )
 
     # --- settings ------------------------------------------------------
     def settings(self):
@@ -102,10 +133,12 @@ class NewsStore:
 
     # --- cleanup -------------------------------------------------------
     def cleanup(self):
-        """Delete the article folders older versions left under news/, then expire old glosses."""
+        """Delete the article folders older versions left under news/, then expire old cache entries."""
+        now = self.now()
         with self._lock:
             for entry in self.dir.iterdir():
                 if entry.is_dir() and ID_RE.fullmatch(entry.name):
                     shutil.rmtree(entry, ignore_errors=True)
             with self._db() as db:
-                db.execute('DELETE FROM glossary WHERE ts < ?', (self.now() - GLOSS_TTL,))
+                db.execute('DELETE FROM glossary WHERE ts < ?', (now - GLOSS_TTL,))
+                db.execute('DELETE FROM analysis_cache WHERE ts < ?', (now - ANALYSIS_TTL,))
