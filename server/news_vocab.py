@@ -343,7 +343,11 @@ class VocabBridge:
         if not self.configured:
             raise NewsError('vocab', '未配置背词本连接', retryable=False)
         url = self.base_url + path
-        headers = {'Authorization': 'Bearer ' + self.passcode, 'Accept': 'application/json'}
+        headers = {
+            'Authorization': 'Bearer ' + self.passcode,
+            'Accept': 'application/json',
+            'User-Agent': 'jlpt-news/1.0',
+        }
         body = None
         if payload is not None:
             body = json.dumps(payload, ensure_ascii=False).encode('utf-8')

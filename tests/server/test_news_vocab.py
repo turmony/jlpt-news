@@ -76,6 +76,10 @@ class FakeVocabServer:
                 self.wfile.write(raw)
 
             def _authed(self):
+                ua = self.headers.get('User-Agent') or ''
+                if ua.startswith('Python-urllib') or not ua:
+                    self._send(403, {'error': 'CF_1010_BAD_UA'})
+                    return False
                 if self.headers.get('Authorization') != f'Bearer {parent.passcode}':
                     self._send(401, {'error': 'UNAUTHORIZED'})
                     return False
