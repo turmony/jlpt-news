@@ -237,6 +237,14 @@ def create_server(app, address):
                 if path == '/gloss' and post:
                     data = body()
                     return self.reply(200, svc.gloss(data.get('lemma'), data.get('reading'), data.get('pos')))
+                if path == '/vocab/lookup' and post:
+                    return self.reply(200, svc.vocab_lookup(body()))
+                if path == '/vocab/rank' and post:
+                    return self.reply(200, svc.vocab_rank(body()))
+                if path == '/vocab/forget' and post:
+                    return self.reply(200, svc.vocab_forget(body()))
+                if path == '/vocab/undo' and post:
+                    return self.reply(200, svc.vocab_undo(body()))
                 if path == '/tokenize' and post:
                     return self.reply(200, svc.tokenize(body()))
                 if path == '/analyze' and post:

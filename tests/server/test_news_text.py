@@ -63,9 +63,17 @@ class NewsTextTests(unittest.TestCase):
 
     def test_every_token_has_all_fields(self):
         for t in self.tokenize('ぴよぴよ XYZ123 ほげふがうー'):
-            self.assertEqual(set(t) - {'a'}, {'s', 'r', 'l', 'p', 't'})
+            self.assertEqual(set(t) - {'a', 'ob', 'lr'}, {'s', 'r', 'l', 'p', 't'})
             self.assertTrue(all(isinstance(t[k], str) for k in 'srlp'))
             self.assertIsInstance(t['t'], bool)
+
+    def test_inflected_and_kana_tokens_carry_orth_base_and_lemma_reading(self):
+        by = {t['s']: t for t in self.tokenize('速く走った。ご飯を食べました。責任感にかける発言だ。')}
+        self.assertEqual(by['走っ'].get('lr'), 'はしる')
+        self.assertEqual(by['食べ'].get('lr'), 'たべる')
+        self.assertEqual(by['速く'].get('ob'), '速い')
+        self.assertEqual(by['ご飯'].get('ob'), 'ご飯')
+        self.assertEqual(by['かける'].get('ob'), 'かける')
 
     def test_tokens_reassemble_original_text(self):
         text = '首相は「検討する」と述べた\n見出しに句点なし'

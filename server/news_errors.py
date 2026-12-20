@@ -9,6 +9,7 @@ STAGES = {
     'model': '模型生成',
     'format': '解析回复',
     'stream': '推送到网页',
+    'vocab': '服务器→背词本',
 }
 
 

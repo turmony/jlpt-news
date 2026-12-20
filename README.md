@@ -59,4 +59,4 @@ bash deploy/install.sh https://你的HTTPS域名
 ```
 
 服务密码保存在 `/srv/jlpt-news/state/website-password`，配置文件保存在 `/srv/jlpt-news/state/config.json`。
-可通过 `scripts/configure_server.py` 配置 `--codebuddy-base-url` 及对应 `--codebuddy-api-key`。
+可通过 `scripts/configure_server.py` 配置 `--codebuddy-base-url` / `--codebuddy-api-key`（或 `JLPT_CODEBUDDY_API_KEY`），以及背词 PWA 联动参数 `--vocab-base-url` / `--vocab-passcode`（或 `JLPT_VOCAB_PASSCODE`）。

@@ -36,7 +36,25 @@ ANALYSIS_TEMPLATE = '''<analysis>
 ASK_INSTRUCTIONS = ('回答用中文普通文字，不套模板、不用 XML 标签。要求简短；'
                     '能举例时给一个对比例句。')
 
+VOCAB_RANK_TEMPLATE = '''<rank>
+  <best>最贴合原句意思的候选编号（纯数字）</best>
+  <order>按贴合度从高到低排列的全部候选编号，用英文逗号分隔</order>
+</rank>'''
+
 MAX_HISTORY_ROUNDS = 6
+
+
+def vocab_rank_messages(sentence, surface, pos, candidates):
+    system = ('你是日语词典消歧助手。%s根据原句语境，从给定的 JLPT 词库候选中判断哪个词条最贴合当前词语在句中的意思。\n'
+              '请严格按下面的模板回复，不要输出模板之外的内容：\n%s'
+              % (PRINCIPLES, VOCAB_RANK_TEMPLATE))
+    lines = ['原句：%s' % sentence, '当前词：%s（词性：%s）' % (surface, pos or '未知'), '', '候选词条：']
+    for i, item in enumerate(candidates, 1):
+        lines.append('%d. [%s] %s（%s） %s — %s' % (
+            i, item.get('level', ''), item.get('word', ''), item.get('reading', ''),
+            item.get('pos', ''), item.get('brief', ''),
+        ))
+    return [{'role': 'system', 'content': system}, {'role': 'user', 'content': '\n'.join(lines)}]
 
 
 def gloss_messages(lemma, reading, pos):

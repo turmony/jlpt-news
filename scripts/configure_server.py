@@ -20,7 +20,7 @@ def _validate_url(parser, raw, flag):
     return raw.rstrip('/')
 
 
-def _apply_gateway(parser, existing, config, section, url, key, env_var, label):
+def _apply_gateway(parser, existing, config, section, url, key, env_var, label, key_field='api_key'):
     # An empty key counts as not given: install.sh reruns this on every deploy, and an empty
     # env var or --*-api-key must not wipe the key already stored.
     resolved_key = key or os.environ.get(env_var) or None
@@ -31,7 +31,7 @@ def _apply_gateway(parser, existing, config, section, url, key, env_var, label):
         if url is not None:
             section_cfg['base_url'] = url
         if resolved_key is not None:
-            section_cfg['api_key'] = resolved_key
+            section_cfg[key_field] = resolved_key
         config[section] = section_cfg
 
 
@@ -41,6 +41,8 @@ if __name__ == '__main__':
     parser.add_argument('--origin', required=True)
     parser.add_argument('--codebuddy-base-url', help='CodeBuddy（workbuddy-manager）网关地址，例如 http://127.0.0.1:7864')
     parser.add_argument('--codebuddy-api-key', help='CodeBuddy 网关 API Key；也可用环境变量 JLPT_CODEBUDDY_API_KEY，避免进入 shell 历史')
+    parser.add_argument('--vocab-base-url', help='背词 PWA 地址，例如 https://vocab.turmony.site')
+    parser.add_argument('--vocab-passcode', help='背词 PWA 访问口令；也可用环境变量 JLPT_VOCAB_PASSCODE，避免进入 shell 历史')
     # parse_known_args + our own message: argparse would echo unknown arguments, which may be a mistyped key option.
     args, unknown = parser.parse_known_args()
     if unknown:
@@ -50,6 +52,7 @@ if __name__ == '__main__':
     if origin.scheme != 'https' or not origin.netloc or origin.path not in ('', '/'):
         parser.error('origin 必须是 HTTPS 网站来源')
     codebuddy_url = _validate_url(parser, args.codebuddy_base_url, 'codebuddy-base-url')
+    vocab_url = _validate_url(parser, args.vocab_base_url, 'vocab-base-url')
     base = Path(args.base)
     state = base / 'state'
     config_path = state / 'config.json'
@@ -70,6 +73,7 @@ if __name__ == '__main__':
         secure_cookie=True,
     )
     _apply_gateway(parser, existing, config, 'codebuddy', codebuddy_url, args.codebuddy_api_key, 'JLPT_CODEBUDDY_API_KEY', 'CodeBuddy 网关')
+    _apply_gateway(parser, existing, config, 'vocab', vocab_url, args.vocab_passcode, 'JLPT_VOCAB_PASSCODE', '背词本', key_field='passcode')
     config_path.write_text(json.dumps(config, indent=2) + '\n', encoding='utf-8')
     config_path.chmod(0o600)
     print(f'Configuration saved to {config_path}; website password is in {state / "website-password"}')

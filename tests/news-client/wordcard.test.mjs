@@ -1,0 +1,250 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import {configure} from '../../news-client/api.mjs';
+import {closeWordCard, LOOKUP_DELAY, mountWordCard, showWordCard} from '../../news-client/wordcard.mjs';
+
+// Minimal DOM harness for wordcard.mjs (runs in Node without jsdom/browser).
+class FakeNode {
+  constructor(tag) {
+    this.tagName = tag.toUpperCase();
+    this.className = '';
+    this.children = [];
+    this.parentNode = null;
+    this.attrs = new Map();
+    this.listeners = new Map();
+    this.style = {};
+    this.hidden = false;
+    this.disabled = false;
+    this.type = '';
+    this.lang = '';
+    this.title = '';
+    this._text = '';
+    this.isConnected = true;
+    this.offsetWidth = 280;
+    this.offsetHeight = 140;
+  }
+  get textContent() {
+    if (this.children.length === 0) return this._text;
+    return this.children.map(c => (typeof c === 'string' ? c : c.textContent)).join('');
+  }
+  set textContent(v) {
+    this.children = [];
+    this._text = String(v);
+  }
+  setAttribute(k, v) { this.attrs.set(k, String(v)); }
+  getAttribute(k) { return this.attrs.get(k) ?? null; }
+  addEventListener(type, fn) {
+    if (!this.listeners.has(type)) this.listeners.set(type, []);
+    this.listeners.get(type).push(fn);
+  }
+  click() {
+    if (this.disabled) return;
+    for (const fn of this.listeners.get('click') || []) fn({target: this});
+  }
+  append(...items) {
+    for (const item of items) {
+      if (item && item._isFrag) {
+        this.append(...item.children);
+      } else if (item instanceof FakeNode) {
+        item.parentNode = this;
+        this.children.push(item);
+      } else if (item !== undefined && item !== null) {
+        this.children.push(String(item));
+      }
+    }
+  }
+  replaceChildren(...items) {
+    this.children = [];
+    this._text = '';
+    this.append(...items);
+  }
+  remove() {
+    if (!this.parentNode) return;
+    const idx = this.parentNode.children.indexOf(this);
+    if (idx >= 0) this.parentNode.children.splice(idx, 1);
+    this.parentNode = null;
+  }
+  getClientRects() { return [{left: 20, top: 40, right: 60, bottom: 60}]; }
+  getBoundingClientRect() { return {left: 20, top: 40, right: 60, bottom: 60}; }
+  findAll(pred, out = []) {
+    for (const c of this.children) {
+      if (c instanceof FakeNode) {
+        if (pred(c)) out.push(c);
+        c.findAll(pred, out);
+      }
+    }
+    return out;
+  }
+  find(pred) { return this.findAll(pred)[0] || null; }
+}
+
+const realFetch = globalThis.fetch;
+let layer;
+let tokenEl;
+
+function setupDom() {
+  layer = new FakeNode('div');
+  tokenEl = new FakeNode('span');
+  globalThis.Element = FakeNode;
+  globalThis.scrollX = 0;
+  globalThis.scrollY = 0;
+  globalThis.window = {innerHeight: 800, addEventListener() {}};
+  globalThis.document = {
+    documentElement: {clientWidth: 390},
+    createElement: tag => new FakeNode(tag),
+    createDocumentFragment: () => ({_isFrag: true, children: [], append(...xs) { this.children.push(...xs); }}),
+    querySelector: () => null,
+    addEventListener() {},
+    dispatchEvent() { return true; },
+  };
+  mountWordCard(layer);
+  configure({base: 'https://news.test'});
+}
+
+test.beforeEach(setupDom);
+test.afterEach(() => {
+  closeWordCard();
+  globalThis.fetch = realFetch;
+  delete globalThis.document;
+  delete globalThis.window;
+  delete globalThis.Element;
+});
+
+const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
+const flush = (ms = LOOKUP_DELAY + 40) => new Promise(r => setTimeout(r, ms));
+
+test('single unseen match: add to mistakes and undo in place', async () => {
+  const calls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    calls.push([String(url).replace('https://news.test', ''), body]);
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '绝望'});
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      return jsonRes({
+        configured: true,
+        candidates: [{
+          id: 'id-zetsubou', level: 'N1', word: '絶望', reading: 'ぜつぼう', pos: '名', brief: '绝望',
+          state: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 0},
+        }],
+      });
+    }
+    if (url.endsWith('/api/news/vocab/forget')) {
+      return jsonRes({
+        note_guid: 'id-zetsubou', ignored: false,
+        state: {status: 1, lapse_count: 1, streak: 0, last_reviewed_at: 100, last_scored_at: 100, updated_at: 100},
+        undo: {note_guid: 'id-zetsubou', target_log_id: 'log-1', action_updated_at: 100,
+          prev: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null}},
+      });
+    }
+    if (url.endsWith('/api/news/vocab/undo')) {
+      return jsonRes({
+        note_guid: 'id-zetsubou', ignored: false,
+        state: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 101},
+      });
+    }
+    throw new Error('unexpected ' + url);
+  };
+
+  showWordCard(tokenEl, {s: '絶望', r: 'ぜつぼう', l: '絶望', p: '名詞'}, 1, 0, '絶望した。');
+  await flush();
+
+  const btn = layer.find(n => n.className.includes('news-vocab-btn'));
+  assert.ok(btn, 'add button shown');
+  assert.equal(btn.textContent, '加入错词 · N1');
+
+  btn.click();
+  await flush(30);
+  const doneText = layer.find(n => n.className === 'news-vocab-done-text');
+  const undoBtn = layer.find(n => n.className === 'news-vocab-undo');
+  assert.match(doneText.textContent, /已加入错词 · N1 ✕1/);
+  assert.ok(undoBtn, 'undo button rendered');
+
+  undoBtn.click();
+  await flush(30);
+  const restoredBtn = layer.find(n => n.className.includes('news-vocab-btn'));
+  assert.equal(restoredBtn.textContent, '加入错词 · N1');
+  assert.deepEqual(calls.map(c => c[0]), ['/api/news/gloss', '/api/news/vocab/lookup', '/api/news/vocab/forget', '/api/news/vocab/undo']);
+});
+
+test('ignored word stays read-only and out-of-dict word shows notice', async () => {
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '释义'});
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      return jsonRes({
+        configured: true,
+        candidates: [{
+          id: 'id-ig', level: 'N2', word: '失う', reading: 'うしなう', pos: '他動1', brief: '失去',
+          state: {status: 3, lapse_count: 2, streak: 0, last_reviewed_at: 10, last_scored_at: 10, updated_at: 10},
+        }],
+      });
+    }
+    throw new Error('should not mutate ignored word');
+  };
+
+  showWordCard(tokenEl, {s: '失う', r: 'うしなう', l: '失う', p: '動詞'}, 1, 0, '失う。');
+  await flush();
+  assert.equal(layer.find(n => n.className.includes('news-vocab-btn')), null);
+  assert.match(layer.find(n => n.className === 'news-vocab-muted').textContent, /已忽略 · N2/);
+
+  // Out of dictionary
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '冤罪'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: true, candidates: []});
+    throw new Error('unexpected');
+  };
+  showWordCard(tokenEl, {s: '冤罪', r: 'えんざい', l: '冤罪', p: '名詞'}, 1, 0, '冤罪。');
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-vocab-muted').textContent, '不在 N5–N1 词库中');
+});
+
+test('multi-candidate list renders immediately and promotes best sentence match', async () => {
+  let resolveRank;
+  const rankPromise = new Promise(r => { resolveRank = r; });
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '缺乏'});
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      return jsonRes({
+        configured: true,
+        candidates: [
+          {id: 'c1', level: 'N5', word: '掛ける', reading: 'かける', pos: '他動2', brief: '挂；打电话',
+            state: {status: 2, lapse_count: 0, streak: 0, last_reviewed_at: 1, last_scored_at: null, updated_at: 1}},
+          {id: 'c2', level: 'N2', word: '欠ける', reading: 'かける', pos: '自動2', brief: '缺少，欠缺',
+            state: {status: 1, lapse_count: 2, streak: 1, last_reviewed_at: 2, last_scored_at: 2, updated_at: 2}},
+        ],
+      });
+    }
+    if (url.endsWith('/api/news/vocab/rank')) {
+      return rankPromise;
+    }
+    throw new Error('unexpected ' + url);
+  };
+
+  showWordCard(tokenEl, {s: 'かける', ob: 'かける', r: 'かける', l: '掛ける', p: '動詞'}, 1, 0, '責任感にかける発言だ。');
+  await flush();
+
+  // Before rank returns, both candidates are visible in rule order.
+  let items = layer.findAll(n => n.tagName === 'LI' && n.className.includes('news-vocab-item'));
+  assert.equal(items.length, 2);
+  assert.equal(items[0].find(n => n.className === 'news-vocab-word').textContent, '掛ける');
+  assert.equal(items[0].find(n => n.className.includes('news-vocab-pick')).textContent, '改为错词');
+  assert.equal(items[1].find(n => n.className.includes('news-vocab-pick')).textContent, '再记忘');
+
+  // After rank completes, 欠ける moves to #1 with 最贴合本句 badge.
+  resolveRank(jsonRes({best_id: 'c2', order: ['c2', 'c1']}));
+  await flush(30);
+  items = layer.findAll(n => n.tagName === 'LI' && n.className.includes('news-vocab-item'));
+  assert.equal(items[0].find(n => n.className === 'news-vocab-word').textContent, '欠ける');
+  assert.ok(items[0].find(n => n.className === 'news-vocab-best'), 'best badge shown on top candidate');
+});
+
+test('unconfigured vocab keeps vocab block hidden', async () => {
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '释义'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: false, candidates: []});
+    throw new Error('unexpected');
+  };
+  showWordCard(tokenEl, {s: '絶望', r: 'ぜつぼう', l: '絶望', p: '名詞'}, 1, 0, '絶望。');
+  await flush();
+  const vocabBox = layer.find(n => n.className === 'news-card-vocab');
+  assert.equal(vocabBox.hidden, true);
+});

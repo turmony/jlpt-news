@@ -110,9 +110,25 @@ def _tappable(surface, pos1, pos2):
     return any(c.isalnum() for c in surface)
 
 
+def _orth_base(feature, lemma):
+    ob = _field(feature, 'orthBase')
+    if not ob or ob == lemma:
+        return ''
+    return ob
+
+
+def _lemma_reading(feature, reading):
+    lf = _hiragana(_field(feature, 'lForm'))
+    if not lf or lf == reading:
+        return ''
+    return lf
+
+
 def tokenize(sentence):
     """Return [{'s','r','l','p','t'}]: surface, hiragana reading, lemma, pos1, tappable. A token whose
-    pitch accent is known also has 'a' (the number as text, '2,0' when the dictionary gives two)."""
+    pitch accent is known also has 'a' (the number as text, '2,0' when the dictionary gives two).
+    Optional 'ob' (orthBase when different from lemma) and 'lr' (hiragana lForm when different from r)
+    help match inflected or kana-written words against a JLPT dictionary."""
     tagger = _get_tagger()
     with _lock:  # a MeCab tagger is not documented as thread-safe
         words = [(w.surface, w.feature) for w in tagger(sentence)]
@@ -132,16 +148,24 @@ def tokenize(sentence):
         gap(start)
         pos = start + len(surface)
         pos1, pos2 = _field(feature, 'pos1'), _field(feature, 'pos2')
+        reading = _hiragana(_field(feature, 'kana'))
+        lemma = _lemma(feature, surface)
         token = {
             's': surface,
-            'r': _hiragana(_field(feature, 'kana')),
-            'l': _lemma(feature, surface),
+            'r': reading,
+            'l': lemma,
             'p': pos1,
             't': _tappable(surface, pos1, pos2),
         }
         accent = _accent(feature)
         if accent:
             token['a'] = accent
+        orth_base = _orth_base(feature, lemma)
+        if orth_base:
+            token['ob'] = orth_base
+        lemma_reading = _lemma_reading(feature, reading)
+        if lemma_reading:
+            token['lr'] = lemma_reading
         tokens.append(token)
     gap(len(sentence))
     return tokens

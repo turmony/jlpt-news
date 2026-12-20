@@ -15,10 +15,11 @@ import time
 from .llm import Hub, R_UNAVAILABLE
 from .news_errors import NewsError
 from .news_jobs import ClientGone, JobBoard
-from .news_prompts import MAX_HISTORY_ROUNDS, analysis_messages, ask_messages, gloss_messages
+from .news_prompts import MAX_HISTORY_ROUNDS, analysis_messages, ask_messages, gloss_messages, vocab_rank_messages
 from .news_store import DEFAULT_PROVIDER, NewsStore
 from .news_text import TokenizerUnavailable, to_sentences
-from .news_xml import AnalysisParser, parse_gloss
+from .news_vocab import MAX_CANDIDATES, VocabBridge
+from .news_xml import AnalysisParser, parse_gloss, parse_vocab_rank
 
 MODEL_SLOTS = 3
 CLEANUP_INTERVAL = 3600
@@ -91,10 +92,19 @@ def _provider_entry(cfg):
 
 
 class NewsService:
-    def __init__(self, config, state, hub=None):
+    def __init__(self, config, state, hub=None, vocab=None):
         self.config = config
         self.store = NewsStore(state)
         self.store.cleanup()
+        if vocab is not None:
+            self.vocab = vocab
+        else:
+            vcfg = config.get('vocab') if isinstance(config.get('vocab'), dict) else {}
+            self.vocab = VocabBridge(
+                vcfg.get('base_url') or '',
+                vcfg.get('passcode') or vcfg.get('api_key') or '',
+                state,
+            )
         self._single_hub = hub is not None
         self._hubs = {}
         if hub is not None:
@@ -348,6 +358,100 @@ class NewsService:
             meaning = parse_gloss(''.join(parts))
             self.store.glossary_put(cache_key, lemma, pos, meaning)
             return {'meaning': meaning}
+
+    # -- vocab bridge (jlpt-vocab-pwa) -----------------------------------------
+    def vocab_lookup(self, data):
+        surface = data.get('surface') or ''
+        lemma = data.get('lemma') or ''
+        orth_base = data.get('orth_base') or ''
+        reading = data.get('reading') or ''
+        lemma_reading = data.get('lemma_reading') or ''
+        pos = data.get('pos') or ''
+        for value, limit in ((surface, 50), (lemma, 50), (orth_base, 50),
+                             (reading, 100), (lemma_reading, 100), (pos, 50)):
+            if not isinstance(value, str) or len(value) > limit:
+                raise client_error('背词本查词参数无效')
+        if not any(v.strip() for v in (lemma, orth_base, surface, reading, lemma_reading)):
+            raise client_error('背词本查词参数无效')
+        with _located('背词本查询：%s' % (orth_base or lemma or surface)):
+            return self.vocab.lookup(
+                lemma=lemma,
+                reading=reading,
+                surface=surface,
+                orth_base=orth_base,
+                lemma_reading=lemma_reading,
+                pos=pos,
+            )
+
+    def vocab_rank(self, data):
+        sentence = data.get('sentence')
+        surface = data.get('surface')
+        pos = data.get('pos') or ''
+        candidates = data.get('candidates')
+        if not isinstance(sentence, str) or not 1 <= len(sentence.strip()) <= MAX_PARAGRAPH:
+            raise client_error('原句无效')
+        if not isinstance(surface, str) or not 1 <= len(surface.strip()) <= 50:
+            raise client_error('当前词无效')
+        if not isinstance(pos, str) or len(pos) > 50:
+            raise client_error('词性无效')
+        if not isinstance(candidates, list) or not 2 <= len(candidates) <= MAX_CANDIDATES:
+            raise client_error('候选词条数量无效')
+        cleaned = []
+        seen = set()
+        for item in candidates:
+            if not isinstance(item, dict):
+                raise client_error('候选词条格式无效')
+            cid = item.get('id')
+            if not isinstance(cid, str) or not cid or len(cid) > 256 or cid in seen:
+                raise client_error('候选词条编号无效')
+            seen.add(cid)
+            entry = {'id': cid}
+            for key, limit in (('level', 10), ('word', 100), ('reading', 100), ('pos', 50), ('brief', 300)):
+                val = item.get(key) or ''
+                if not isinstance(val, str) or len(val) > limit:
+                    raise client_error('候选词条内容无效')
+                entry[key] = val
+            cleaned.append(entry)
+        with _located('语境排序：%s' % surface.strip()):
+            _provider, hub, model, effort = self._model()
+            parts = []
+
+            def on_text(chunk):
+                parts.append(chunk)
+                return False
+
+            with self._slot():
+                self._stream(hub, model, vocab_rank_messages(sentence.strip(), surface.strip(), pos, cleaned), effort, on_text)
+            best_idx, ordered_indices = parse_vocab_rank(''.join(parts), len(cleaned))
+            return {
+                'best_id': cleaned[best_idx - 1]['id'],
+                'order': [cleaned[i - 1]['id'] for i in ordered_indices],
+            }
+
+    def vocab_forget(self, data):
+        note_guid = data.get('note_guid')
+        tz = data.get('tz') or ''
+        tz_offset_min = data.get('tz_offset_min')
+        if tz is not None and (not isinstance(tz, str) or len(tz) > 100):
+            raise client_error('时区参数无效')
+        if tz_offset_min is not None and (type(tz_offset_min) is not int or not -840 <= tz_offset_min <= 840):
+            raise client_error('时区偏移无效')
+        with _located('加入错词'):
+            return self.vocab.forget(note_guid, tz=tz, tz_offset_min=tz_offset_min)
+
+    def vocab_undo(self, data):
+        note_guid = data.get('note_guid')
+        target_log_id = data.get('target_log_id')
+        action_updated_at = data.get('action_updated_at')
+        prev = data.get('prev')
+        tz = data.get('tz') or ''
+        tz_offset_min = data.get('tz_offset_min')
+        if tz is not None and (not isinstance(tz, str) or len(tz) > 100):
+            raise client_error('时区参数无效')
+        if tz_offset_min is not None and (type(tz_offset_min) is not int or not -840 <= tz_offset_min <= 840):
+            raise client_error('时区偏移无效')
+        with _located('撤销错词'):
+            return self.vocab.undo(note_guid, target_log_id, action_updated_at, prev, tz=tz, tz_offset_min=tz_offset_min)
 
     # -- tokenizing ----------------------------------------------------------------
     def tokenize(self, data):

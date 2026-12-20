@@ -125,3 +125,29 @@ def parse_gloss(text):
     if not meaning:
         raise NewsError('format', '回复缺少释义')
     return meaning
+
+
+def parse_vocab_rank(text, count):
+    """Parse <rank><best>N</best><order>...</order></rank> into 1-based unique indices covering 1..count."""
+    raw = text or ''
+    best_m = re.search(r'<best\s*>(.*?)</best\s*>', raw, re.S)
+    order_m = re.search(r'<order\s*>(.*?)</order\s*>', raw, re.S)
+    ordered = []
+
+    def add(value):
+        if 1 <= value <= count and value not in ordered:
+            ordered.append(value)
+
+    if best_m:
+        for num in re.findall(r'\d+', best_m.group(1)):
+            add(int(num))
+            break
+    if order_m:
+        for num in re.findall(r'\d+', order_m.group(1)):
+            add(int(num))
+    if not ordered:
+        raise NewsError('format', '回复缺少候选排序')
+    for i in range(1, count + 1):
+        if i not in ordered:
+            ordered.append(i)
+    return ordered[0], ordered

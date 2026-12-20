@@ -201,7 +201,8 @@ function onPointerUp(event) {
     // A re-render between press and release replaced the piece: use the word's new one.
     const el = state.el.isConnected ? state.el : found.spans[state.index]?.find(span => span.isConnected);
     if (!el || !el.classList.contains('jlpt-word')) return;
-    showWordCard(el, found.tokens[state.index], state.sentenceId, state.index);
+    const sentenceText = found.tokens.map(t => t.s).join('');
+    showWordCard(el, found.tokens[state.index], state.sentenceId, state.index, sentenceText);
   } else if (state.mode === 'drag') {
     // Lifted far from the sentence: nothing is selected, the earlier selection (if any) comes back.
     if (distanceFrom(state.sentenceId, event.clientX, event.clientY) > CANCEL_DISTANCE_PX) return paint();
