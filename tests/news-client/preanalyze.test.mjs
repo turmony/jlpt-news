@@ -170,37 +170,42 @@ test('dock pre-analysis lifecycle: status, start, polling progress, done, partia
     }
     if (path === '/api/news/preanalyze/status') {
       if (mode === 'idle') {
-        return json({article_id: 'a1', total: 3, cached: 0, model_ready: true, model_error: null, task: null});
+        return json({article_id: 'a1', total: 3, cached: 0, model_ready: true, model_error: null, credits: {available: 820, total: 820, used: 0, scope: 'global'}, task: null});
       }
       if (mode === 'running') {
         pollCount++;
         if (pollCount === 1) {
-          return json({article_id: 'a1', total: 3, cached: 2, model_ready: true, task: {id: 't1', article_id: 'a1', same_article: true, status: 'running', total: 3, completed: 2, failed: 0, throttled: true}});
+          return json({article_id: 'a1', total: 3, cached: 2, model_ready: true, credits: {available: 819.92, total: 819.92, used: 0, scope: 'global'}, task: {id: 't1', article_id: 'a1', same_article: true, status: 'running', total: 3, completed: 2, failed: 0, throttled: true, credit_used: 0.08, credit_known: true}});
         }
         mode = 'partial-fail';
         return json({
-          article_id: 'a1', total: 3, cached: 2, model_ready: true,
+          article_id: 'a1', total: 3, cached: 2, model_ready: true, credits: {available: 819.92, total: 819.92, used: 0, scope: 'global'},
           task: {
             id: 't1', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 2, failed: 1, retryable_failed: 1,
+            credit_used: 0.11, credit_known: true,
             error: {stage: 'format', stage_label: '解析结果', location: '预分析', reason: '回复不符合分析模板', retryable: true, request_id: 'n-1', time: '12:00:00'},
           },
         });
       }
       if (mode === 'locked') {
         return json({
-          article_id: 'a1', total: 3, cached: 0, model_ready: true,
-          task: {id: 'other-99', article_id: 'other', same_article: false, title: '另一篇新闻', status: 'running', total: 10, completed: 4, failed: 0},
+          article_id: 'a1', total: 3, cached: 0, model_ready: true, credits: {available: 819.5, total: 819.5, used: 0, scope: 'global'},
+          task: {id: 'other-99', article_id: 'other', same_article: false, title: '另一篇新闻', status: 'running', total: 10, completed: 4, failed: 0, credit_used: 0.25, credit_known: true},
         });
       }
-      return json({article_id: 'a1', total: 3, cached: 3, model_ready: true, task: {id: 't2', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 3, failed: 0}});
+      return json({article_id: 'a1', total: 3, cached: 3, model_ready: true, credits: {available: 819.85, total: 819.85, used: 0, scope: 'global'}, task: {id: 't2', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 3, failed: 0, credit_used: 0.15, credit_known: true}});
     }
     if (path === '/api/news/preanalyze/start') {
+      if (body?.force) {
+        mode = 'done';
+        return json({article_id: 'a1', total: 3, cached: 3, model_ready: true, credits: {available: 819.7, total: 819.7, used: 0, scope: 'global'}, task: {id: 't3', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 3, failed: 0, credit_used: 0.15, credit_known: true}});
+      }
       mode = 'running';
-      return json({article_id: 'a1', total: 3, cached: 1, model_ready: true, task: {id: 't1', article_id: 'a1', same_article: true, status: 'running', total: 3, completed: 1, failed: 0}});
+      return json({article_id: 'a1', total: 3, cached: 1, model_ready: true, credits: {available: 820, total: 820, used: 0, scope: 'global'}, task: {id: 't1', article_id: 'a1', same_article: true, status: 'running', total: 3, completed: 1, failed: 0, credit_used: 0.04, credit_known: true}});
     }
     if (path === '/api/news/preanalyze/retry') {
       mode = 'done';
-      return json({article_id: 'a1', total: 3, cached: 3, model_ready: true, task: {id: 't2', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 3, failed: 0}});
+      return json({article_id: 'a1', total: 3, cached: 3, model_ready: true, credits: {available: 819.85, total: 819.85, used: 0, scope: 'global'}, task: {id: 't2', article_id: 'a1', same_article: true, status: 'done', total: 3, completed: 3, failed: 0, credit_used: 0.15, credit_known: true}});
     }
     if (path === '/api/news/preanalyze/cancel') {
       mode = 'idle';
@@ -215,35 +220,59 @@ test('dock pre-analysis lifecycle: status, start, polling progress, done, partia
   dock = mountDock(layer, {onRetokenize: () => {}, preanalyzer});
   const pill = layer.find(n => n.classList.contains('news-dock-button'));
   const actionBtn = layer.find(n => n.classList.contains('news-preanalyze-btn'));
+  const restartBtn = layer.find(n => n.classList.contains('news-preanalyze-restart'));
+  const creditsRow = layer.find(n => n.classList.contains('news-preanalyze-credits'));
+  const creditRemain = layer.find(n => n.classList.contains('news-preanalyze-credit-remain'));
+  const creditUsed = layer.find(n => n.classList.contains('news-preanalyze-credit-used'));
   const lockBox = layer.find(n => n.classList.contains('news-preanalyze-lock'));
   const cancelOther = layer.find(n => n.classList.contains('news-preanalyze-cancel-other'));
 
-  // 1) Tokenizing -> Ready auto-fetches status.
+  // 1) Tokenizing -> Ready auto-fetches status and shows total remaining credits.
   dock.setStatus({state: 'ready', errors: []});
   preanalyzer.setMarkerState('ready');
   await tick(30);
   assert.equal(pill.textContent, '就绪');
   assert.equal(actionBtn.textContent, '预分析全篇（3 句）');
   assert.equal(actionBtn.disabled, false);
+  assert.equal(restartBtn.hidden, true);
+  assert.equal(creditsRow.hidden, false);
+  assert.equal(creditRemain.textContent, '总积分剩余：820');
+  assert.equal(creditUsed.hidden, true);
 
-  // 2) Click start -> shows progress, polls until partial failure -> shows retry button.
+  // 2) Click start -> shows progress and live credit usage, polls until partial failure -> shows retry + restart buttons.
   actionBtn.click();
   await tick(15);
   assert.equal(pill.textContent, '预分析 1/3');
   assert.equal(pill.dataset.state, 'preanalyzing');
   assert.equal(actionBtn.textContent, '取消预分析');
+  assert.equal(restartBtn.hidden, true);
+  assert.equal(creditUsed.textContent, '本次已耗：0.04');
 
   await tick(80);
   assert.equal(pill.textContent, '预分析 2/3');
   assert.equal(pill.dataset.state, 'warn');
   assert.equal(actionBtn.textContent, '重试失败的 1 句');
+  assert.equal(restartBtn.hidden, false);
+  assert.equal(restartBtn.textContent, '重新预分析全篇');
+  assert.equal(creditUsed.textContent, '本次消耗：0.11');
 
-  // 3) Click retry -> reaches 3/3 cached -> pill shows 已预分析.
+  // 3) Click retry -> reaches 3/3 cached -> pill shows 已预分析 and 重新预分析 is available.
   actionBtn.click();
   await tick(30);
   assert.equal(pill.textContent, '已预分析');
   assert.equal(actionBtn.textContent, '全篇已缓存（3/3）');
   assert.equal(actionBtn.disabled, true);
+  assert.equal(restartBtn.hidden, false);
+  assert.equal(restartBtn.textContent, '重新预分析');
+  assert.equal(creditRemain.textContent, '总积分剩余：819.85');
+  assert.equal(creditUsed.textContent, '本次消耗：0.15');
+
+  // 3b) Clicking 重新预分析 sends force: true to /api/news/preanalyze/start.
+  restartBtn.click();
+  await tick(30);
+  const forceCall = calls.find(([p, b]) => p === '/api/news/preanalyze/start' && b?.force === true);
+  assert.ok(forceCall, 'restart button sends force=true');
+  assert.equal(creditRemain.textContent, '总积分剩余：819.7');
 
   // 4) Another article running -> lock box with independent 取消该任务 button, then unlocks on cancel.
   mode = 'locked';
@@ -251,6 +280,8 @@ test('dock pre-analysis lifecycle: status, start, polling progress, done, partia
   assert.equal(lockBox.hidden, false);
   assert.match(lockBox.textContent, /另一篇新闻/);
   assert.equal(actionBtn.disabled, true);
+  assert.equal(restartBtn.hidden, true);
+  assert.equal(creditUsed.textContent, '当前任务已耗：0.25');
   assert.equal(pill.textContent, '就绪');
 
   cancelOther.click();

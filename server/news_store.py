@@ -95,6 +95,22 @@ class NewsStore:
                 found.update(row[0] for row in rows)
         return found
 
+    def analysis_delete_keys(self, cache_keys):
+        keys = list(dict.fromkeys(k for k in cache_keys if isinstance(k, str) and k))
+        if not keys:
+            return 0
+        deleted = 0
+        with self._db() as db:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                placeholders = ','.join('?' * len(chunk))
+                cur = db.execute(
+                    f'DELETE FROM analysis_cache WHERE cache_key IN ({placeholders})',
+                    chunk,
+                )
+                deleted += cur.rowcount or 0
+        return deleted
+
     def analysis_put(self, cache_key, analysis_text):
         now = self.now()
         with self._db() as db:

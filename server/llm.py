@@ -7,6 +7,7 @@ Errors are raised as NewsError with the stage that failed:
 """
 import http.client
 import json
+import math
 import threading
 import time
 from urllib.parse import urlsplit
@@ -15,6 +16,7 @@ from server.news_errors import NewsError
 
 EFFORT_ORDER = ['low', 'medium', 'high', 'xhigh', 'max']
 MODELS_TTL = 300
+CREDITS_TTL = 15
 
 DEFAULT_LABEL = 'CodeBuddy 网关'
 R_UNREACHABLE = 'CodeBuddy 网关 未运行或无法连接'
@@ -148,6 +150,8 @@ class Hub:
         self._models = None
         self._models_at = 0.0
         self._on_efforts = {}
+        self._credits = None
+        self._credits_at = 0.0
 
     def _unreachable_msg(self):
         return '%s 未运行或无法连接' % self.label
@@ -269,11 +273,71 @@ class Hub:
                 return self._on_efforts.get(model) or 'high'
         return effort
 
+    # -- credits -----------------------------------------------------------
+    def invalidate_credits(self):
+        with self._lock:
+            self._credits_at = 0.0
+
+    def credits(self, force=False):
+        """Return gateway pool remaining credits `{'available', 'total', 'used', 'scope'}`, or None."""
+        with self._lock:
+            now = self._clock()
+            if not force and self._credits is not None and now - self._credits_at < CREDITS_TTL:
+                return dict(self._credits)
+        result = self._fetch_credits()
+        if result is None:
+            return None
+        with self._lock:
+            self._credits = result
+            self._credits_at = self._clock()
+        return dict(result)
+
+    def _fetch_credits(self):
+        timeout = min(5.0, float(self.first_timeout))
+        try:
+            conn, _sock = self._connect(timeout)
+        except NewsError:
+            return None
+        try:
+            try:
+                conn.request('GET', self._prefix + '/v1/credits', headers=self._headers())
+                resp = conn.getresponse()
+                body = resp.read(1 << 16)
+            except (OSError, http.client.HTTPException, TimeoutError):
+                return None
+            if resp.status != 200:
+                return None
+        finally:
+            conn.close()
+        try:
+            parsed = json.loads(body.decode('utf-8'))
+            data = parsed.get('data') if isinstance(parsed, dict) else None
+            if not isinstance(data, dict):
+                return None
+            available = _finite_nonneg(data.get('total_available'))
+            if available is None:
+                available = _finite_nonneg(data.get('total_credits'))
+            if available is None:
+                available = _finite_nonneg(data.get('total_usage'))
+            if available is None:
+                return None
+            total = _finite_nonneg(data.get('total_credits'))
+            used = _finite_nonneg(data.get('total_used'))
+            scope = data.get('scope') if isinstance(data.get('scope'), str) else ''
+            return {
+                'available': round(available, 4),
+                'total': round(total, 4) if total is not None else round(available, 4),
+                'used': round(used, 4) if used is not None else 0.0,
+                'scope': scope,
+            }
+        except (ValueError, TypeError, AttributeError):
+            return None
+
     # -- chat --------------------------------------------------------------
     def complete(self, model, messages, effort=None):
         return ''.join(chunk for chunk in self.stream(model, messages, effort) if chunk)
 
-    def stream(self, model, messages, effort=None):
+    def stream(self, model, messages, effort=None, on_usage=None):
         """Yield the text deltas of a chat completion. Closing the generator drops the upstream
         connection. While the model only thinks (reasoning deltas) an empty string '' is yielded as
         a heartbeat, never the reasoning itself: consumers skip '' for content but may use it to
@@ -290,6 +354,7 @@ class Hub:
         got_text = False
         got_output = False  # text or reasoning: switches from the first-output to the total deadline
         which = 'first'
+        last_usage = None
         try:
             def arm():
                 """Socket timeout = time left until the applicable deadline."""
@@ -373,6 +438,9 @@ class Hub:
                         # The hub waits out an upstream queue in-stream (60 s rounds); that never
                         # fits the first-output deadline, so say so now instead of timing out.
                         raise NewsError('model', R_QUEUE)
+                    usage = obj.get('usage')
+                    if isinstance(usage, dict):
+                        last_usage = usage
                     text, reasoning = _delta(obj)
                     if text:
                         got_text = got_output = True
@@ -389,10 +457,34 @@ class Hub:
             except _Deadline as d:
                 raise NewsError('model', self._first_msg() if d.which == 'first' else self._total_msg())
         finally:
+            if last_usage is not None:
+                credit = _usage_credit(last_usage)
+                if credit is not None and credit > 0:
+                    self.invalidate_credits()
+                if on_usage is not None:
+                    on_usage({'credit': credit, 'usage': last_usage})
             if resp is not None:
                 resp.close()
             conn.close()
             sock.close()
+
+
+def _finite_nonneg(value):
+    if value is None or isinstance(value, bool):
+        return None
+    try:
+        num = float(value)
+    except (TypeError, ValueError):
+        return None
+    if not math.isfinite(num) or num < 0:
+        return None
+    return num
+
+
+def _usage_credit(usage):
+    if not isinstance(usage, dict):
+        return None
+    return _finite_nonneg(usage.get('credit'))
 
 
 def _delta(obj):

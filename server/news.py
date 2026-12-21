@@ -491,11 +491,12 @@ class NewsService:
         finally:
             self.slots.release()
 
-    def _stream(self, hub, model, messages, effort, on_text, emit=None):
+    def _stream(self, hub, model, messages, effort, on_text, emit=None, on_usage=None):
         """Feed model text to on_text(chunk) -> bool (whether it emitted). Pings a quiet stream so
         a closed client is noticed, including while the model only thinks (the hub's '' heartbeats,
         which never reach on_text); closing the generator drops the upstream request."""
-        gen = hub.stream(model, messages, effort)
+        gen = hub.stream(model, messages, effort, on_usage=on_usage) if on_usage is not None \
+            else hub.stream(model, messages, effort)
         last = time.monotonic()
         try:
             for chunk in gen:
@@ -889,7 +890,8 @@ class NewsService:
                 if owned and entry is not None:
                     self._finish_inflight(cache_key, entry, analysis_text=analysis_text, error=err)
 
-    def _preanalyze_one(self, provider, hub, model, effort, paragraph, sentence, cache_key, stop_check, context=''):
+    def _preanalyze_one(self, provider, hub, model, effort, paragraph, sentence, cache_key, stop_check,
+                        context='', on_usage=None):
         with _located('预分析'):
             if stop_check():
                 raise ClientGone()
@@ -941,7 +943,7 @@ class NewsService:
                         raise ClientGone()
                     self._stream(
                         hub, model, analysis_messages(paragraph, sentence, '', context=context),
-                        effort, on_text, check_emit,
+                        effort, on_text, check_emit, on_usage=on_usage,
                     )
                 record(parser.close())
                 if not sections[0]:

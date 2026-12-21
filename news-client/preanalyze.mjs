@@ -152,6 +152,7 @@ export function createPreanalyzer(marker, {onChange, pollMs = DEFAULT_POLL_MS} =
       total,
       cached,
       snapshot,
+      credits: snapshot?.credits || null,
       task,
       busy,
       error: actionError,
@@ -190,14 +191,15 @@ export function createPreanalyzer(marker, {onChange, pollMs = DEFAULT_POLL_MS} =
     };
   }
 
-  async function refresh({silent = true} = {}) {
+  async function refresh({silent = true, refreshCredits = false} = {}) {
     if (destroyed) return null;
     if (markerState === 'ready') {
       payload = collectArticlePayload(marker);
     }
     const seq = ++reqSeq;
     try {
-      const data = await postJSON('/api/news/preanalyze/status', requestBody());
+      const extra = refreshCredits ? {refresh_credits: true} : {};
+      const data = await postJSON('/api/news/preanalyze/status', requestBody(extra));
       if (destroyed || seq !== reqSeq) return null;
       snapshot = data;
       if (!silent) actionError = null;
@@ -253,6 +255,13 @@ export function createPreanalyzer(marker, {onChange, pollMs = DEFAULT_POLL_MS} =
     return runAction('/api/news/preanalyze/start');
   }
 
+  function restart() {
+    if (markerState !== 'ready') return Promise.resolve(null);
+    payload = collectArticlePayload(marker);
+    if (!payload.items.length) return Promise.resolve(null);
+    return runAction('/api/news/preanalyze/start', {force: true});
+  }
+
   function retry() {
     if (markerState !== 'ready') return Promise.resolve(null);
     payload = collectArticlePayload(marker);
@@ -286,9 +295,9 @@ export function createPreanalyzer(marker, {onChange, pollMs = DEFAULT_POLL_MS} =
   function onMenuOpen() {
     if (markerState === 'ready') {
       payload = collectArticlePayload(marker);
-      refresh({silent: true});
+      refresh({silent: true, refreshCredits: true});
     } else {
-      refresh({silent: true});
+      refresh({silent: true, refreshCredits: true});
     }
   }
 
@@ -317,6 +326,7 @@ export function createPreanalyzer(marker, {onChange, pollMs = DEFAULT_POLL_MS} =
     setMarkerState,
     refresh,
     start,
+    restart,
     retry,
     cancel,
     onMenuOpen,

@@ -278,6 +278,13 @@ function themeRow() {
   return row;
 }
 
+function formatCredit(value) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  const rounded = Math.round(value * 100) / 100;
+  if (rounded === 0 && value > 0) return '<0.01';
+  return Number(rounded.toFixed(2)).toString();
+}
+
 function preanalyzeSection(preanalyzer) {
   const box = node('div', 'news-preanalyze');
   const head = node('div', 'news-preanalyze-head');
@@ -286,6 +293,12 @@ function preanalyzeSection(preanalyzer) {
   head.append(title, count);
 
   const meta = node('div', 'news-preanalyze-meta', '等待分词完成…');
+  const creditsRow = node('div', 'news-preanalyze-credits');
+  creditsRow.hidden = true;
+  const creditsRemain = node('span', 'news-preanalyze-credit-remain');
+  const creditsUsed = node('span', 'news-preanalyze-credit-used');
+  creditsRow.append(creditsRemain, creditsUsed);
+
   const bar = node('div', 'news-preanalyze-bar');
   bar.hidden = true;
   const fill = node('div', 'news-preanalyze-fill');
@@ -298,12 +311,18 @@ function preanalyzeSection(preanalyzer) {
   cancelOtherBtn.type = 'button';
   lockBox.append(lockText, cancelOtherBtn);
 
+  const actions = node('div', 'news-preanalyze-actions');
   const actionBtn = node('button', 'news-preanalyze-btn', '等待分词完成…');
   actionBtn.type = 'button';
   actionBtn.disabled = true;
 
+  const restartBtn = node('button', 'news-preanalyze-restart', '重新预分析');
+  restartBtn.type = 'button';
+  restartBtn.hidden = true;
+  actions.append(actionBtn, restartBtn);
+
   const problem = node('div', 'news-preanalyze-problem');
-  box.append(head, meta, bar, lockBox, actionBtn, problem);
+  box.append(head, meta, creditsRow, bar, lockBox, actions, problem);
 
   let current = preanalyzer.getState();
   let mode = 'idle'; // 'idle' | 'running' | 'retry' | 'done' | 'locked' | 'disabled'
@@ -319,14 +338,43 @@ function preanalyzeSection(preanalyzer) {
     }
   });
 
+  restartBtn.addEventListener('click', () => {
+    if (restartBtn.disabled || restartBtn.hidden) return;
+    preanalyzer.restart?.();
+  });
+
   cancelOtherBtn.addEventListener('click', () => {
     if (cancelOtherBtn.disabled) return;
     preanalyzer.cancel(current.task?.id);
   });
 
+  function renderCredits(credits, sameTask, otherRunning) {
+    const hasRemain = Boolean(credits && typeof credits.available === 'number' && Number.isFinite(credits.available));
+    const remainText = hasRemain ? `总积分剩余：${formatCredit(credits.available)}` : '';
+
+    let usedText = '';
+    const activeTask = sameTask || otherRunning;
+    if (activeTask) {
+      const label = activeTask.status === 'running'
+        ? (sameTask ? '本次已耗' : '当前任务已耗')
+        : '本次消耗';
+      if (activeTask.credit_known) {
+        usedText = `${label}：${formatCredit(activeTask.credit_used)}`;
+      } else if (activeTask.status === 'running' || (sameTask && sameTask.status === 'done' && activeTask.credit_unmeasured_calls === 0)) {
+        usedText = `${label}：0`;
+      }
+    }
+
+    creditsRemain.textContent = remainText;
+    creditsRemain.hidden = !remainText;
+    creditsUsed.textContent = usedText;
+    creditsUsed.hidden = !usedText;
+    creditsRow.hidden = !remainText && !usedText;
+  }
+
   function render(state) {
     current = state;
-    const {markerState, total, cached, task, busy, error} = state;
+    const {markerState, total, cached, credits, task, busy, error} = state;
     const sameTask = task && task.same_article ? task : null;
     const otherRunning = task && !task.same_article && task.status === 'running' ? task : null;
     const sameRunning = sameTask && sameTask.status === 'running';
@@ -337,6 +385,7 @@ function preanalyzeSection(preanalyzer) {
     fill.className = 'news-preanalyze-fill';
     lockBox.hidden = true;
     count.textContent = total > 0 ? `${sameRunning ? sameTask.completed : cached}/${total}` : '';
+    renderCredits(credits, sameTask, otherRunning);
 
     if (otherRunning) {
       lockBox.hidden = false;
@@ -420,6 +469,11 @@ function preanalyzeSection(preanalyzer) {
       actionBtn.textContent = busy ? '正在启动…' : (cached > 0 ? `预分析剩余 ${remaining} 句` : `预分析全篇（${total} 句）`);
       actionBtn.disabled = busy;
     }
+
+    const canRestart = markerState === 'ready' && total > 0 && cached > 0 && !sameRunning && !otherRunning;
+    restartBtn.hidden = !canRestart;
+    restartBtn.disabled = busy || !canRestart;
+    restartBtn.textContent = busy ? '正在启动…' : (allCached ? '重新预分析' : '重新预分析全篇');
 
     // Error display: action error takes priority, otherwise show same-article task failure reason.
     const shownError = error || (sameTask && !sameRunning && (sameTask.status === 'failed' || sameTask.failed > 0) ? sameTask.error : null);

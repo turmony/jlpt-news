@@ -270,6 +270,22 @@ class PreanalyzeTests(base.NewsHTTPBase):
         self.assertEqual(done['cached'], 2)
         self.assertEqual(len(self.fake.requests), 2)
 
+        # Also verify slot headroom: while 2 pre-analysis workers hold 2 of 3 slots, an interactive
+        # request on a different sentence runs immediately without queueing.
+        self.fake.script = [
+            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
+            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
+            ('chunks', ['<analysis><translation>不排队</translation></analysis>'], 0),
+        ]
+        self.fake._served = 0
+        payload2 = article_payload('槽位优先', ['甲です。', '乙です。'])
+        self.json('/api/news/preanalyze/start', payload2)
+        self.assertTrue(self.fake.wait_requests(4))
+        live_other = self.sse('/api/news/analyze', {'paragraph': '丙です。', 'tokens': list('丙です。'), 'start': None, 'end': None})
+        self.assertEqual(dict(live_other)['translation']['text'], '不排队')
+        self.assertNotIn(('progress', {'stage': 'model', 'text': '排队中…'}), live_other)
+        self.wait_status(payload2, lambda s: s['task'] and s['task']['status'] == 'done')
+
     def test_preanalyze_rejects_reply_missing_translation_and_retries(self):
         no_tr = '<analysis><particles><particle><phrase>一です</phrase><mark>です</mark><role>判断</role><usage>结句</usage></particle></particles></analysis>'
         self.use(script=[
@@ -286,21 +302,62 @@ class PreanalyzeTests(base.NewsHTTPBase):
         self.assertEqual((done['cached'], done['task']['completed'], done['task']['failed']), (1, 1, 0))
         self.assertEqual(len(self.fake.requests), 2)
 
-        # Also verify slot headroom: while 2 pre-analysis workers hold 2 of 3 slots, an interactive
-        # request on a different sentence runs immediately without queueing.
-        self.fake.script = [
-            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
-            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
-            ('chunks', ['<analysis><translation>不排队</translation></analysis>'], 0),
-        ]
-        self.fake._served = 0
-        payload2 = article_payload('槽位优先', ['甲です。', '乙です。'])
-        self.json('/api/news/preanalyze/start', payload2)
-        self.assertTrue(self.fake.wait_requests(4))
-        live_other = self.sse('/api/news/analyze', {'paragraph': '丙です。', 'tokens': list('丙です。'), 'start': None, 'end': None})
-        self.assertEqual(dict(live_other)['translation']['text'], '不排队')
-        self.assertNotIn(('progress', {'stage': 'model', 'text': '排队中…'}), live_other)
-        self.wait_status(payload2, lambda s: s['task'] and s['task']['status'] == 'done')
+    def test_force_repreanalyze_clears_cache_and_tracks_credits_remaining_and_used(self):
+        bal = [820.0]
+        self.use(script=[
+            ('chunks', ['<analysis><translation>旧译文一</translation></analysis>'], 0, 0.04),
+            ('chunks', ['<analysis><translation>旧译文二</translation></analysis>'], 0, 0.06),
+            ('chunks', ['<analysis><translation>新译文一</translation></analysis>'], 0, 0.05),
+            ('chunks', ['<analysis><translation>新译文二</translation></analysis>'], 0, 0.07),
+        ])
+        self.fake.credits = lambda: {
+            'total_credits': bal[0], 'total_used': 0.0, 'total_available': bal[0], 'scope': 'global',
+        }
+        self.svc.preanalyze.max_concurrency = 1
+        self.login()
+        payload = article_payload('重算与积分', ['第一句です。', '第二句です。'])
+
+        # 1) Initial status reports remaining credits.
+        st0 = self.json('/api/news/preanalyze/status', payload)
+        self.assertEqual(st0['credits']['available'], 820.0)
+        self.assertEqual(st0['credits']['scope'], 'global')
+
+        # 2) First full preanalyze records exact sum of usage.credit (0.04 + 0.06 = 0.10).
+        self.json('/api/news/preanalyze/start', payload)
+        done1 = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
+        self.assertEqual(done1['cached'], 2)
+        self.assertTrue(done1['task']['credit_known'])
+        self.assertAlmostEqual(done1['task']['credit_used'], 0.10, places=4)
+        self.assertEqual(done1['task']['credit_measured_calls'], 2)
+
+        # Invalid force value is rejected as 400.
+        self.assertEqual(
+            self.json('/api/news/preanalyze/start', {**payload, 'force': 'yes'}, status=400)['error']['stage'],
+            'client',
+        )
+
+        # 3) Force re-preanalyze clears cached entries, re-runs all sentences and resets credit_used.
+        bal[0] = 819.78
+        restarted = self.json('/api/news/preanalyze/start', {**payload, 'force': True})
+        self.assertEqual(restarted['cached'], 0)
+        self.assertEqual(restarted['task']['status'], 'running')
+        done2 = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
+        self.assertEqual(done2['cached'], 2)
+        self.assertEqual(len(self.fake.requests), 4)
+        self.assertAlmostEqual(done2['task']['credit_used'], 0.12, places=4)
+        self.assertEqual(done2['credits']['available'], 819.78)
+
+        # Interactive /analyze now serves the refreshed translation from cache.
+        ev = self.sse('/api/news/analyze', {
+            'paragraph': payload['paragraphs'][0],
+            'tokens': list('第一句です。'),
+            'start': None,
+            'end': None,
+            'paragraphs': payload['paragraphs'],
+            'paragraph_index': 0,
+        })
+        self.assertEqual(dict(ev)['translation']['text'], '新译文一')
+        self.assertEqual(len(self.fake.requests), 4)
 
     def test_status_handles_missing_model_gracefully_and_cors_works_for_listed_origin(self):
         self.config['news_sites'] = SITES

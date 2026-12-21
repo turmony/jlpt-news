@@ -40,9 +40,11 @@ def _chunk(delta):
 
 
 class FakeHub:
-    def __init__(self, script=None, models=None):
+    def __init__(self, script=None, models=None, credits=None):
         self.script = list(script) if script else [['chunks', ['ok'], 0]]
         self.models = list(DEFAULT_MODELS if models is None else models)
+        self.credits = credits
+        self.credits_requests = 0
         self.requests = []
         self.request_headers = []
         self.max_concurrent = 0
@@ -57,8 +59,14 @@ class FakeHub:
                 pass
 
             def do_GET(self):
-                if self.path.split('?')[0] == '/v1/models':
+                path = self.path.split('?')[0]
+                if path == '/v1/models':
                     self._send_json(200, {'object': 'list', 'data': hub.models})
+                elif path == '/v1/credits' and hub.credits is not None:
+                    with hub._cond:
+                        hub.credits_requests += 1
+                    data = hub.credits() if callable(hub.credits) else hub.credits
+                    self._send_json(200, {'code': True, 'data': data})
                 else:
                     self._send_json(404, {'error': 'not found'})
 
@@ -140,6 +148,7 @@ class FakeHub:
                 if kind in ('chunks', 'cut_after'):
                     texts = step[1]
                     delay = float(step[2]) if len(step) > 2 and step[2] else 0.0
+                    credit = step[3] if len(step) > 3 else None
                     self._stream_headers()
                     self._emit(_chunk({'role': 'assistant'}))
                     for text in texts:
@@ -149,7 +158,10 @@ class FakeHub:
                     if kind == 'cut_after':
                         self.connection.shutdown(socket.SHUT_RDWR)
                         return True
-                    self._emit('data: ' + json.dumps({'choices': [], 'usage': {'total_tokens': 1}}) + '\n\n')
+                    usage = {'total_tokens': 1}
+                    if credit is not None:
+                        usage['credit'] = credit
+                    self._emit('data: ' + json.dumps({'choices': [], 'usage': usage}) + '\n\n')
                     self._emit('data: [DONE]\n\n')
                     return True
                 if kind == 'sse':

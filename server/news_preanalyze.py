@@ -21,6 +21,7 @@ MAX_PREANALYZE_CHARS = 30000
 MAX_TITLE = 120
 
 R_LOCKED = '另一篇文章正在预分析，请等待完成或先取消'
+R_SAME_RUNNING = '当前文章正在预分析，请先取消后再重新预分析'
 R_NO_RETRY = '当前没有可重试的失败句子'
 
 
@@ -129,6 +130,10 @@ class _PreanalyzeTask:
         self.last_error = None
         self.cancel_reason = None
         self.finished_at = None
+        self.credit_used = 0.0
+        self.credit_known = False
+        self.credit_measured_calls = 0
+        self.credit_unmeasured_calls = 0
         self.cond = threading.Condition(lock)
 
     def is_stopped(self):
@@ -157,6 +162,10 @@ class _PreanalyzeTask:
             'error': dict(err) if err else None,
             'cancel_reason': self.cancel_reason,
             'retryable_failed': len(self.failed_indices) if self.status in ('done', 'cancelled', 'failed') else 0,
+            'credit_used': round(self.credit_used, 4),
+            'credit_known': self.credit_known,
+            'credit_measured_calls': self.credit_measured_calls,
+            'credit_unmeasured_calls': self.credit_unmeasured_calls,
         }
 
 
@@ -186,6 +195,16 @@ class PreanalyzeManager:
             return True, None, provider, model, effort
         except NewsError as err:
             return False, err.to_dict(), None, None, None
+
+    def _credits_info(self, provider=None, force=False):
+        try:
+            hub = self._service._hub(provider)
+            fn = getattr(hub, 'credits', None)
+            if callable(fn):
+                return fn(force=force)
+        except Exception:
+            return None
+        return None
 
     def _build_contexts(self, paragraphs, pairs):
         from .news import build_article_context
@@ -224,7 +243,7 @@ class PreanalyzeManager:
             return None
         return task.snapshot(article_id)
 
-    def _status_response(self, paragraphs, pairs, article_id, model_info=None):
+    def _status_response(self, paragraphs, pairs, article_id, model_info=None, force_credits=False):
         if model_info is None:
             model_ready, model_error, provider, model, effort = self._active_model_info()
         else:
@@ -252,23 +271,25 @@ class PreanalyzeManager:
             'provider': provider,
             'model': model,
             'effort': effort,
+            'credits': self._credits_info(provider, force=force_credits),
             'task': task_snap,
         }
 
     # -- public API ------------------------------------------------------------
     def status(self, data, max_paragraph=4000):
+        refresh_credits = bool(data.get('refresh_credits')) if isinstance(data, dict) else False
         _title, paragraphs, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=True)
-        return self._status_response(paragraphs, pairs, article_id)
+        return self._status_response(paragraphs, pairs, article_id, force_credits=refresh_credits)
 
     def start(self, data, max_paragraph=4000):
         title, paragraphs, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=False)
+        force = data.get('force', False)
+        if type(force) is not bool:
+            raise _client_error('强制参数无效')
         if not pairs:
             raise _client_error('没有可分析的句子')
         provider, hub, model, effort = self._service._model()
         items = self._build_items(provider, model, effort, paragraphs, pairs)
-        cached_keys = self._service.store.analysis_cached_keys([it['cache_key'] for it in items])
-        pending_indices = [i for i, it in enumerate(items) if it['cache_key'] not in cached_keys]
-        cached_count = len(items) - len(pending_indices)
 
         with self._lock:
             self._expire_locked()
@@ -278,18 +299,31 @@ class PreanalyzeManager:
                         and existing.provider == provider
                         and existing.model == model
                         and existing.effort == effort):
+                    if force:
+                        raise _client_error(R_SAME_RUNNING)
+                    cached_keys = self._service.store.analysis_cached_keys([it['cache_key'] for it in items])
                     return {
                         'article_id': article_id,
                         'total': len(items),
-                        'cached': cached_count,
+                        'cached': len(cached_keys),
                         'model_ready': True,
                         'model_error': None,
                         'provider': provider,
                         'model': model,
                         'effort': effort,
+                        'credits': self._credits_info(provider),
                         'task': existing.snapshot(article_id),
                     }
                 raise _client_error(R_LOCKED)
+
+            if force:
+                self._service.store.analysis_delete_keys([it['cache_key'] for it in items])
+                pending_indices = list(range(len(items)))
+                cached_count = 0
+            else:
+                cached_keys = self._service.store.analysis_cached_keys([it['cache_key'] for it in items])
+                pending_indices = [i for i, it in enumerate(items) if it['cache_key'] not in cached_keys]
+                cached_count = len(items) - len(pending_indices)
 
             task = _PreanalyzeTask(
                 task_id=secrets.token_urlsafe(12),
@@ -329,6 +363,7 @@ class PreanalyzeManager:
             'provider': provider,
             'model': model,
             'effort': effort,
+            'credits': self._credits_info(provider),
             'task': snap,
         }
 
@@ -406,6 +441,7 @@ class PreanalyzeManager:
             'provider': provider,
             'model': model,
             'effort': effort,
+            'credits': self._credits_info(provider),
             'task': snap,
         }
 
@@ -495,6 +531,17 @@ class PreanalyzeManager:
             item = task.items[idx]
             err = None
             succeeded = False
+
+            def record_usage(info):
+                credit = info.get('credit') if isinstance(info, dict) else None
+                with self._lock:
+                    if credit is not None:
+                        task.credit_used += float(credit)
+                        task.credit_known = True
+                        task.credit_measured_calls += 1
+                    else:
+                        task.credit_unmeasured_calls += 1
+
             try:
                 self._service._preanalyze_one(
                     provider=task.provider,
@@ -506,6 +553,7 @@ class PreanalyzeManager:
                     cache_key=item['cache_key'],
                     stop_check=task.is_stopped,
                     context=item['context'],
+                    on_usage=record_usage,
                 )
                 succeeded = True
             except ClientGone:
@@ -547,4 +595,7 @@ class PreanalyzeManager:
                     if task.status == 'running' and not task.pending and task.active_count == 0:
                         task.status = 'done'
                         task.finished_at = now
+                        inv = getattr(hub, 'invalidate_credits', None)
+                        if callable(inv):
+                            inv()
                 task.cond.notify_all()

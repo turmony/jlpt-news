@@ -413,6 +413,47 @@ class ModelsTests(HubTestCase):
             Hub(url, KEY).models()
         self.assertErr(ctx, 'gateway', 'CodeBuddy 网关 未运行或无法连接')
 
+    def test_credits_fetches_caches_invalidates_and_degrades_on_404(self):
+        # 404 when gateway has no /v1/credits -> returns None silently.
+        _fake0, hub0 = self.hub([])
+        self.assertIsNone(hub0.credits())
+
+        bal = [820.0]
+        fake = FakeHub(
+            [('chunks', ['ok'], 0, 0.05), ('chunks', ['free'], 0, 0), ('chunks', ['none'], 0)],
+            credits=lambda: {'total_credits': bal[0], 'total_used': 0.0, 'total_available': bal[0], 'scope': 'global'},
+        )
+        self.addCleanup(fake.close)
+        clock = [100.0]
+        hub = Hub(fake.base_url, KEY, clock=lambda: clock[0])
+
+        first = hub.credits()
+        self.assertEqual(first, {'available': 820.0, 'total': 820.0, 'used': 0.0, 'scope': 'global'})
+        self.assertEqual(fake.credits_requests, 1)
+
+        # Within TTL -> served from cache.
+        bal[0] = 819.95
+        self.assertEqual(hub.credits()['available'], 820.0)
+        self.assertEqual(fake.credits_requests, 1)
+
+        # Streaming a paid call reports usage.credit via on_usage and invalidates credits cache.
+        seen = []
+        self.assertEqual(list(hub.stream('m', MSG, None, on_usage=seen.append)), ['ok'])
+        self.assertEqual(seen[-1]['credit'], 0.05)
+        self.assertEqual(hub.credits()['available'], 819.95)
+        self.assertEqual(fake.credits_requests, 2)
+
+        # Free call reports explicit 0.0; absent credit reports None.
+        self.assertEqual(list(hub.stream('m', MSG, None, on_usage=seen.append)), ['free'])
+        self.assertEqual(seen[-1]['credit'], 0.0)
+        self.assertEqual(list(hub.stream('m', MSG, None, on_usage=seen.append)), ['none'])
+        self.assertIsNone(seen[-1]['credit'])
+
+        # force=True bypasses cache.
+        bal[0] = 819.0
+        self.assertEqual(hub.credits(force=True)['available'], 819.0)
+        self.assertEqual(fake.credits_requests, 3)
+
 
 class FakeHubTests(unittest.TestCase):
     def test_records_max_concurrent_requests(self):
