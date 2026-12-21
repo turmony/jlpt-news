@@ -17,6 +17,7 @@ from server.app import Application, create_server
 from server.auth import Auth
 from server.llm import Hub
 from server.news import NewsService, start_cleanup
+from server.news_store import ANALYSIS_TTL
 from server import news_text
 from server.news_text import TokenizerUnavailable, split_sentences
 from tests.server.fake_hub import FakeHub
@@ -462,13 +463,13 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(len(self.fake.requests), 4)
         self.assertEqual(dict(pro)['translation']['text'], 'Pro模型译文')
 
-    def test_analyze_failures_are_not_cached_and_cache_expires_after_1_day(self):
+    def test_analyze_failures_are_not_cached_and_cache_expires_after_7_days(self):
         now = [1_800_000_000.0]
         self.use(script=[
             ('chunks', ['完全没有标签的回答'], 0),
             ('cut_after', ['<analysis><translation>半截'], 0),
             ('chunks', ['<analysis><translation>第一天译文</translation></analysis>'], 0),
-            ('chunks', ['<analysis><translation>第二天译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><translation>第八天译文</translation></analysis>'], 0),
         ])
         self.svc.store.now = lambda: now[0]
         self.login()
@@ -482,16 +483,16 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(dict(day1)['translation']['text'], '第一天译文')
         self.assertEqual(len(self.fake.requests), 3)
 
-        # Within 1 day: served from cache.
-        now[0] += 86400 - 10
+        # Within 7 days: served from cache.
+        now[0] += ANALYSIS_TTL - 10
         cached = self.sse('/api/news/analyze', self.analyze_body())
         self.assertEqual(dict(cached)['translation']['text'], '第一天译文')
         self.assertEqual(len(self.fake.requests), 3)
 
-        # After 1 day: cache expired, calls hub again.
+        # After 7 days: cache expired, calls hub again.
         now[0] += 20
-        day2 = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(day2)['translation']['text'], '第二天译文')
+        day8 = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(day8)['translation']['text'], '第八天译文')
         self.assertEqual(len(self.fake.requests), 4)
 
     def test_bad_selection_bodies_are_400(self):

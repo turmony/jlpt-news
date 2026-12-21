@@ -266,6 +266,14 @@ def create_server(app, address):
                 if path == '/cancel' and post:
                     svc.jobs.cancel(svc.job_name(body()))
                     return self.reply(200, {})
+                if path == '/preanalyze/status' and post:
+                    return self.reply(200, svc.preanalyze_status(body()))
+                if path == '/preanalyze/start' and post:
+                    return self.reply(200, svc.preanalyze_start(body()))
+                if path == '/preanalyze/retry' and post:
+                    return self.reply(200, svc.preanalyze_retry(body()))
+                if path == '/preanalyze/cancel' and post:
+                    return self.reply(200, svc.preanalyze_cancel(body()))
             except NewsError as error:
                 svc.log_error(error, self.path)
                 return self.reply(news.http_status(error), {'error': error.to_dict()})

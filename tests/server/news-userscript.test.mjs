@@ -12,9 +12,9 @@ const HEX='a1b2c3d4e5f60718';
 // Opens the sample news site (another port, so a real cross-origin call) in a browser that has the
 // installed userscript loader as an init script. run(page, {app, site, tmp, context}).
 // hub: FakeHub script/spec, select: id of the stored model. The loader is fetched without logging in.
-async function withUserscript(device,run,{hub,select}={}) {
+async function withUserscript(device,run,{hub,select,debug}={}) {
   const hubFile=hub?await hubScript(hub):null;
-  const fixture=await startFixture({...(hubFile?{NEWS_HUB_SCRIPT:hubFile.file}:{}),...(select?{NEWS_SELECTED_MODEL:select}:{})});
+  const fixture=await startFixture({...(hubFile?{NEWS_HUB_SCRIPT:hubFile.file}:{}),...(select?{NEWS_SELECTED_MODEL:select}:{}),...(debug?{NEWS_DEBUG:'1'}:{})});
   const {url:app,site,tmp}=fixture;
   let browser;
   try {
@@ -43,6 +43,7 @@ test('the loader runs the main script on an article page only',()=>withUserscrip
   await page.goto(`${site}/articles/${HEX}`);
   await page.locator('html[data-jlpt-news=ready]').waitFor({state:'attached'});
   assert.equal(await page.locator('jlpt-news').count(),1);
+  assert.equal(await page.locator('jlpt-news-debug').count(),0);
   // Not an article page: the script is fetched and run, but finds no site entry and does nothing.
   const fetched=page.waitForResponse(response=>response.url()===app+'/api/news/client.js');
   await page.goto(`${site}/articles/${HEX}/images/000`);
@@ -121,7 +122,7 @@ for(const device of ['iPhone 13','iPad Pro 11']) {
     await page.locator('jlpt-news-debug .x').tap();
     await debugBox(page).waitFor({state:'hidden'});
     assert.equal(await page.locator('jlpt-news-debug').count(),1);
-  }));
+  },{debug:true}));
 }
 
 test('the debug overlay on a page outside the site table stops after the fetch',()=>withUserscript('iPhone 13',async(page,{site,version})=>{
@@ -137,7 +138,7 @@ test('the debug overlay on a page outside the site table stops after the fetch',
   assert.deepEqual(await styleOf(page.locator('jlpt-news-debug .l > div',{hasText:'当前页面不在网站表内'}),'color'),['rgb(255, 213, 79)']);
   assert.ok(!lines.join('\n').includes('Bearer'));
   assert.equal(await page.locator('jlpt-news').count(),0);
-}));
+},{debug:true}));
 
 // -- marking words on the page --------------------------------------------------------------------
 

@@ -101,6 +101,10 @@
   0% { box-shadow: 0 0 0 0 rgba(227, 155, 0, 0.55); }
   100% { box-shadow: 0 0 0 8px rgba(227, 155, 0, 0); }
 }
+@keyframes news-pulse-accent {
+  0% { box-shadow: 0 0 0 0 rgba(26, 115, 232, 0.55); }
+  100% { box-shadow: 0 0 0 8px rgba(26, 115, 232, 0); }
+}
 @keyframes news-sparkle-pulse {
   0%, 100% { transform: scale(1) rotate(0deg); opacity: 1; }
   50% { transform: scale(0.86) rotate(45deg); opacity: 0.65; }
@@ -173,6 +177,9 @@
 .news-dock-button:active { transform: scale(0.96); }
 .news-dock-button[data-state=tokenizing] { --dot: var(--warn); }
 .news-dock-button[data-state=tokenizing]::before { animation: news-pulse 1.2s ease-out infinite; }
+.news-dock-button[data-state=preanalyzing] { --dot: var(--accent); }
+.news-dock-button[data-state=preanalyzing]::before { animation: news-pulse-accent 1.2s ease-out infinite; }
+.news-dock-button[data-state=warn] { --dot: var(--warn); }
 .news-dock-button[data-state=error] { --dot: var(--danger); }
 .news-dock-menu {
   box-sizing: border-box;
@@ -206,6 +213,120 @@
   cursor: pointer;
 }
 .news-dock-action:active { background: var(--accent-soft); }
+
+/* Full-article pre-analysis card inside the dock menu (dock.mjs / preanalyze.mjs). */
+.news-preanalyze {
+  margin-bottom: 10px;
+  padding: 10px;
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  background: var(--tint);
+}
+.news-preanalyze-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 4px;
+}
+.news-preanalyze-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: var(--text);
+}
+.news-preanalyze-count {
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--muted);
+}
+.news-preanalyze-meta {
+  font-size: 12.5px;
+  line-height: 1.45;
+  color: var(--muted);
+  margin-bottom: 8px;
+}
+.news-preanalyze-bar {
+  height: 6px;
+  margin-bottom: 8px;
+  border-radius: 999px;
+  background: var(--line);
+  overflow: hidden;
+}
+.news-preanalyze-bar[hidden] { display: none; }
+.news-preanalyze-fill {
+  height: 100%;
+  width: 0;
+  border-radius: 999px;
+  background: var(--accent);
+  transition: width 0.25s ease;
+}
+.news-preanalyze-fill.is-done { background: var(--ok); }
+.news-preanalyze-fill.is-warn { background: var(--warn); }
+.news-preanalyze-lock {
+  margin-bottom: 8px;
+  padding: 8px 10px;
+  border-radius: 10px;
+  background: var(--surface-solid);
+  border: 1px solid var(--line);
+}
+.news-preanalyze-lock[hidden] { display: none; }
+.news-preanalyze-lock-text {
+  margin: 0 0 6px;
+  font-size: 12.5px;
+  line-height: 1.4;
+  color: var(--text);
+  overflow-wrap: anywhere;
+}
+.news-preanalyze-cancel-other {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 4px 12px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: transparent;
+  color: var(--danger);
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.news-preanalyze-cancel-other:disabled { opacity: 0.5; cursor: default; }
+.news-preanalyze-btn {
+  display: block;
+  width: 100%;
+  min-height: 42px;
+  padding: 8px 12px;
+  border: 0;
+  border-radius: 11px;
+  background: var(--surface-solid);
+  color: var(--text);
+  font: inherit;
+  font-size: 13.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+.news-preanalyze-btn.is-primary {
+  background: var(--accent);
+  color: var(--on-accent);
+}
+.news-preanalyze-btn.is-cancel {
+  background: var(--surface-solid);
+  color: var(--danger);
+  border: 1px solid var(--line-strong);
+}
+.news-preanalyze-btn.is-done {
+  background: var(--surface-solid);
+  color: var(--ok);
+}
+.news-preanalyze-btn:disabled {
+  opacity: 0.55;
+  cursor: default;
+}
+.news-preanalyze-problem:not(:empty) {
+  margin-top: 8px;
+}
 
 /* 「模型：××」 at the top of the dock menu. */
 .news-model-row { margin-bottom: 10px; }

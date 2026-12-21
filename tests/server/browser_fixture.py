@@ -22,6 +22,7 @@ app = Application({
     'origin': 'http://127.0.0.1',
     'secure_cookie': False,
     'password_hash': Auth.hash_password('browser-test-password'),
+    **({'news_debug': True} if os.environ.get('NEWS_DEBUG') in ('1', 'true', 'True') else {}),
 })
 
 

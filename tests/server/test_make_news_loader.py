@@ -26,7 +26,7 @@ class MakeLoaderTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as tmp:
             out = Path(tmp) / 'out' / 'custom.user.js'
             done = self.make(tmp, '--out', str(out))
-            self.assertEqual(out.read_text(encoding='utf-8'), loader_script(ORIGIN, sites({}), debug=True))
+            self.assertEqual(out.read_text(encoding='utf-8'), loader_script(ORIGIN, sites({}), debug=False))
             self.assertNotIn('secret-must-not-leak', done.stdout + done.stderr + out.read_text(encoding='utf-8'))
             self.assertIn(out.name, done.stdout)
 

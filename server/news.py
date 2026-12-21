@@ -17,6 +17,7 @@ from .llm import Hub, R_UNAVAILABLE
 from .news_errors import NewsError
 from .news_grammar import GrammarBridge
 from .news_jobs import ClientGone, JobBoard
+from .news_preanalyze import PreanalyzeManager
 from .news_prompts import (
     ANALYSIS_TEMPLATE,
     MAX_HISTORY_ROUNDS,
@@ -102,6 +103,16 @@ def _provider_entry(cfg):
     return isinstance(cfg, dict) and isinstance(cfg.get('base_url'), str) and cfg.get('base_url').strip()
 
 
+class _InflightAnalysis:
+    """Tracks an in-flight sentence analysis so concurrent requests for the same cache key deduplicate."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.done = False
+        self.analysis_text = None
+        self.error = None
+
+
 class NewsService:
     def __init__(self, config, state, hub=None, vocab=None, grammar=None):
         self.config = config
@@ -143,6 +154,11 @@ class NewsService:
         self.slots = threading.BoundedSemaphore(MODEL_SLOTS)
         self.jobs = JobBoard()
         self._lock = threading.Lock()
+        self._interactive_lock = threading.Lock()
+        self._interactive_waiting = 0
+        self._inflight_lock = threading.Lock()
+        self._inflight_analyses = {}
+        self.preanalyze = PreanalyzeManager(self)
 
     # -- logging & streaming -------------------------------------------------
     def log_error(self, error, url=None):
@@ -299,10 +315,13 @@ class NewsService:
         selected = models_map.get(pid)
         if items is not None:
             eff_model = selected or self._effective_selected(pid, new_settings, items)
-            res = {'selected': eff_model, 'effort': self._effective_effort(pid, eff_model, new_settings, items)}
+            eff_effort = self._effective_effort(pid, eff_model, new_settings, items)
+            self.preanalyze.cancel_if_settings_changed(pid, eff_model, eff_effort)
+            res = {'selected': eff_model, 'effort': eff_effort}
             if provider is not None:
                 res['provider'] = pid
             return res
+        self.preanalyze.cancel_if_settings_changed(pid)
         return {'provider': pid, 'selected': selected}
 
     def save_model(self, model):
@@ -335,14 +354,33 @@ class NewsService:
         return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
     @contextlib.contextmanager
-    def _slot(self, emit=None):
-        """At most MODEL_SLOTS model requests at once; queued streams are told so and pinged."""
-        if not self.slots.acquire(blocking=False):
-            if emit:
-                self._progress(emit, 'model', '排队中…')
-            while not self.slots.acquire(timeout=1):
+    def _slot(self, emit=None, interactive=True, stop_check=None):
+        """At most MODEL_SLOTS model requests at once; queued streams are told so and pinged.
+        Interactive requests have priority over background pre-analysis when waiting for a slot."""
+        if interactive:
+            if not self.slots.acquire(blocking=False):
                 if emit:
-                    emit(None)
+                    self._progress(emit, 'model', '排队中…')
+                with self._interactive_lock:
+                    self._interactive_waiting += 1
+                try:
+                    while not self.slots.acquire(timeout=1):
+                        if emit:
+                            emit(None)
+                finally:
+                    with self._interactive_lock:
+                        self._interactive_waiting -= 1
+        else:
+            while True:
+                if stop_check and stop_check():
+                    raise ClientGone()
+                with self._interactive_lock:
+                    waiting = self._interactive_waiting
+                if waiting > 0:
+                    time.sleep(0.05)
+                    continue
+                if self.slots.acquire(timeout=0.1):
+                    break
         try:
             yield
         finally:
@@ -593,20 +631,71 @@ class NewsService:
             data = self.grammar.enrich_item(data)
         emit(name, data)
 
+    def _replay_cached_analysis(self, cached, emit):
+        replay_parser = AnalysisParser()
+        cached_events = replay_parser.feed(cached) + replay_parser.close()
+        if any(name != 'extra' for name, _ in cached_events):
+            for name, data in cached_events:
+                self._emit_analysis_event(emit, name, data)
+            emit('done', {'analysis_text': cached})
+            return True
+        return False
+
+    def _claim_or_get_inflight(self, cache_key):
+        with self._inflight_lock:
+            existing = self._inflight_analyses.get(cache_key)
+            if existing is not None:
+                return existing, False
+            entry = _InflightAnalysis()
+            self._inflight_analyses[cache_key] = entry
+            return entry, True
+
+    def _finish_inflight(self, cache_key, entry, analysis_text=None, error=None):
+        with self._inflight_lock:
+            if self._inflight_analyses.get(cache_key) is entry:
+                del self._inflight_analyses[cache_key]
+        with entry.cond:
+            entry.analysis_text = analysis_text
+            entry.error = error
+            entry.done = True
+            entry.cond.notify_all()
+
+    def _wait_inflight(self, entry, emit=None, stop_check=None):
+        with entry.cond:
+            while not entry.done:
+                if stop_check and stop_check():
+                    raise ClientGone()
+                entry.cond.wait(0.2 if stop_check else PING_GAP)
+                if not entry.done and emit:
+                    emit(None)
+            return entry.analysis_text
+
     def analyze(self, paragraph, tokens, start, end, emit):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
             provider, hub, model, effort = self._model()
             cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection)
             cached = self.store.analysis_get(cache_key)
-            if cached is not None:
-                replay_parser = AnalysisParser()
-                cached_events = replay_parser.feed(cached) + replay_parser.close()
-                if any(name != 'extra' for name, _ in cached_events):
-                    for name, data in cached_events:
-                        self._emit_analysis_event(emit, name, data)
-                    emit('done', {'analysis_text': cached})
+            if cached is not None and self._replay_cached_analysis(cached, emit):
+                return
+
+            # If a background pre-analysis (or another identical request) is already running this
+            # exact cache key, wait for its result instead of issuing a duplicate model call.
+            entry, owned = self._claim_or_get_inflight(cache_key)
+            if not owned:
+                self._progress(emit, 'model', '等待模型回应…')
+                shared_text = self._wait_inflight(entry, emit=emit)
+                if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
                     return
+                cached = self.store.analysis_get(cache_key)
+                if cached is not None and self._replay_cached_analysis(cached, emit):
+                    return
+                entry, owned = self._claim_or_get_inflight(cache_key)
+                if not owned:
+                    shared_text = self._wait_inflight(entry, emit=emit)
+                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
+                        return
+                    entry = None
 
             parser = AnalysisParser()
             parts = []
@@ -623,15 +712,98 @@ class NewsService:
                 parts.append(chunk)
                 return send(parser.feed(chunk))
 
-            with self._slot(emit):
-                self._progress(emit, 'model', '等待模型回应…')
-                self._stream(hub, model, analysis_messages(paragraph, sentence, selection), effort, on_text, emit)
-            send(parser.close())
-            if not sections[0]:
-                raise NewsError('format', '回复不符合分析模板')
-            analysis_text = ''.join(parts)
-            self.store.analysis_put(cache_key, analysis_text)
-            emit('done', {'analysis_text': analysis_text})
+            analysis_text = None
+            err = None
+            try:
+                with self._slot(emit, interactive=True):
+                    self._progress(emit, 'model', '等待模型回应…')
+                    self._stream(hub, model, analysis_messages(paragraph, sentence, selection), effort, on_text, emit)
+                send(parser.close())
+                if not sections[0]:
+                    raise NewsError('format', '回复不符合分析模板')
+                analysis_text = ''.join(parts)
+                self.store.analysis_put(cache_key, analysis_text)
+                emit('done', {'analysis_text': analysis_text})
+            except BaseException as exc:
+                err = exc
+                raise
+            finally:
+                if owned and entry is not None:
+                    self._finish_inflight(cache_key, entry, analysis_text=analysis_text, error=err)
+
+    def _preanalyze_one(self, provider, hub, model, effort, paragraph, sentence, cache_key, stop_check):
+        with _located('预分析'):
+            if stop_check():
+                raise ClientGone()
+            if self.store.analysis_get(cache_key) is not None:
+                return
+            entry, owned = self._claim_or_get_inflight(cache_key)
+            if not owned:
+                shared_text = self._wait_inflight(entry, stop_check=stop_check)
+                if shared_text is not None or self.store.analysis_get(cache_key) is not None:
+                    return
+                entry, owned = self._claim_or_get_inflight(cache_key)
+                if not owned:
+                    shared_text = self._wait_inflight(entry, stop_check=stop_check)
+                    if shared_text is not None or self.store.analysis_get(cache_key) is not None:
+                        return
+                    entry = None
+
+            parser = AnalysisParser()
+            parts = []
+            sections = [0]
+
+            def check_emit(_event, _data=None):
+                if stop_check():
+                    raise ClientGone()
+
+            def on_text(chunk):
+                if stop_check():
+                    raise ClientGone()
+                parts.append(chunk)
+                events = parser.feed(chunk)
+                for name, _data in events:
+                    if name != 'extra':
+                        sections[0] += 1
+                return bool(events)
+
+            analysis_text = None
+            err = None
+            try:
+                with self._slot(interactive=False, stop_check=stop_check):
+                    if stop_check():
+                        raise ClientGone()
+                    self._stream(hub, model, analysis_messages(paragraph, sentence, ''), effort, on_text, check_emit)
+                for name, _data in parser.close():
+                    if name != 'extra':
+                        sections[0] += 1
+                if not sections[0]:
+                    raise NewsError('format', '回复不符合分析模板')
+                analysis_text = ''.join(parts)
+                self.store.analysis_put(cache_key, analysis_text)
+            except BaseException as exc:
+                err = exc
+                raise
+            finally:
+                if owned and entry is not None:
+                    self._finish_inflight(cache_key, entry, analysis_text=analysis_text, error=err)
+
+    # -- pre-analysis endpoints --------------------------------------------------
+    def preanalyze_status(self, data):
+        with _located('预分析状态'):
+            return self.preanalyze.status(data, max_paragraph=MAX_PARAGRAPH)
+
+    def preanalyze_start(self, data):
+        with _located('全篇预分析'):
+            return self.preanalyze.start(data, max_paragraph=MAX_PARAGRAPH)
+
+    def preanalyze_retry(self, data):
+        with _located('重试失败句子'):
+            return self.preanalyze.retry(data, max_paragraph=MAX_PARAGRAPH)
+
+    def preanalyze_cancel(self, data):
+        with _located('取消预分析'):
+            return self.preanalyze.cancel(data, max_paragraph=MAX_PARAGRAPH)
 
     def ask(self, paragraph, tokens, start, end, analysis_text, history, question, emit):
         with _located('追问'):

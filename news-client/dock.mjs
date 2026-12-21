@@ -32,7 +32,7 @@ const EFFORT_LABELS = {
 };
 
 // The provider switcher (shown only when >1 provider exists) + 「模型：××」 + 「思考强度/模式」 section.
-function modelRow() {
+function modelRow({onSettingsChange} = {}) {
   const row = node('div', 'news-model-row');
   const providerGroup = node('div', 'news-provider');
   providerGroup.setAttribute('role', 'group');
@@ -154,6 +154,7 @@ function modelRow() {
       renderList();
       renderThinking();
       setOpen(false);
+      onSettingsChange?.();
     } catch (error) {
       problem.replaceChildren(errorLine(failure(error, '/api/news/settings'), () => pick(id)));
     }
@@ -172,6 +173,7 @@ function modelRow() {
       effort = result.effort ?? nextEffort;
       if (selected) effortsMap[selected] = effort;
       renderThinking();
+      onSettingsChange?.();
     } catch (error) {
       if (seq !== loadSeq) return;
       effort = prev;
@@ -201,6 +203,7 @@ function modelRow() {
       renderList();
       renderThinking();
       await load(true);
+      onSettingsChange?.();
     } catch (error) {
       if (seq !== loadSeq) return;
       provider = prev;
@@ -275,26 +278,217 @@ function themeRow() {
   return row;
 }
 
-// -> {setStatus({state, errors})}
-export function mountDock(layer, {onRetokenize}) {
+function preanalyzeSection(preanalyzer) {
+  const box = node('div', 'news-preanalyze');
+  const head = node('div', 'news-preanalyze-head');
+  const title = node('span', 'news-preanalyze-title', '全篇预分析');
+  const count = node('span', 'news-preanalyze-count');
+  head.append(title, count);
+
+  const meta = node('div', 'news-preanalyze-meta', '等待分词完成…');
+  const bar = node('div', 'news-preanalyze-bar');
+  bar.hidden = true;
+  const fill = node('div', 'news-preanalyze-fill');
+  bar.append(fill);
+
+  const lockBox = node('div', 'news-preanalyze-lock');
+  lockBox.hidden = true;
+  const lockText = node('p', 'news-preanalyze-lock-text');
+  const cancelOtherBtn = node('button', 'news-preanalyze-cancel-other', '取消该任务');
+  cancelOtherBtn.type = 'button';
+  lockBox.append(lockText, cancelOtherBtn);
+
+  const actionBtn = node('button', 'news-preanalyze-btn', '等待分词完成…');
+  actionBtn.type = 'button';
+  actionBtn.disabled = true;
+
+  const problem = node('div', 'news-preanalyze-problem');
+  box.append(head, meta, bar, lockBox, actionBtn, problem);
+
+  let current = preanalyzer.getState();
+  let mode = 'idle'; // 'idle' | 'running' | 'retry' | 'done' | 'locked' | 'disabled'
+
+  actionBtn.addEventListener('click', () => {
+    if (actionBtn.disabled) return;
+    if (mode === 'running') {
+      preanalyzer.cancel(current.task?.id);
+    } else if (mode === 'retry') {
+      preanalyzer.retry();
+    } else if (mode === 'idle') {
+      preanalyzer.start();
+    }
+  });
+
+  cancelOtherBtn.addEventListener('click', () => {
+    if (cancelOtherBtn.disabled) return;
+    preanalyzer.cancel(current.task?.id);
+  });
+
+  function render(state) {
+    current = state;
+    const {markerState, total, cached, task, busy, error} = state;
+    const sameTask = task && task.same_article ? task : null;
+    const otherRunning = task && !task.same_article && task.status === 'running' ? task : null;
+    const sameRunning = sameTask && sameTask.status === 'running';
+    const allCached = total > 0 && cached >= total;
+
+    // Progress bar & summary
+    bar.hidden = true;
+    fill.className = 'news-preanalyze-fill';
+    lockBox.hidden = true;
+    count.textContent = total > 0 ? `${sameRunning ? sameTask.completed : cached}/${total}` : '';
+
+    if (otherRunning) {
+      lockBox.hidden = false;
+      const name = otherRunning.title ? `《${otherRunning.title}》` : '另一篇文章';
+      lockText.textContent = `正在预分析 ${name}（${otherRunning.completed}/${otherRunning.total}）`;
+      cancelOtherBtn.disabled = busy;
+      cancelOtherBtn.textContent = busy ? '正在取消…' : '取消该任务';
+    }
+
+    if (markerState === 'tokenizing') {
+      meta.textContent = '等待分词完成后可预分析全篇';
+      mode = 'disabled';
+      actionBtn.className = 'news-preanalyze-btn';
+      actionBtn.textContent = '等待分词完成…';
+      actionBtn.disabled = true;
+    } else if (total === 0) {
+      meta.textContent = '当前页面没有可预分析的句子';
+      mode = 'disabled';
+      actionBtn.className = 'news-preanalyze-btn';
+      actionBtn.textContent = '无可分析句子';
+      actionBtn.disabled = true;
+    } else if (sameRunning) {
+      const pct = Math.max(0, Math.min(100, Math.round((sameTask.completed / Math.max(1, sameTask.total)) * 100)));
+      bar.hidden = false;
+      fill.style.width = `${pct}%`;
+      const parts = [`正在预分析 ${sameTask.completed}/${sameTask.total} 句`];
+      if (sameTask.failed > 0) parts.push(`失败 ${sameTask.failed}`);
+      if (sameTask.throttled) parts.push('已降速');
+      meta.textContent = parts.join(' · ');
+      mode = 'running';
+      actionBtn.className = 'news-preanalyze-btn is-cancel';
+      actionBtn.textContent = busy ? '正在取消…' : '取消预分析';
+      actionBtn.disabled = busy;
+    } else if (allCached) {
+      bar.hidden = false;
+      fill.style.width = '100%';
+      fill.classList.add('is-done');
+      meta.textContent = `全篇 ${total} 句均已缓存，阅读时可秒开`;
+      mode = 'done';
+      actionBtn.className = 'news-preanalyze-btn is-done';
+      actionBtn.textContent = `全篇已缓存（${total}/${total}）`;
+      actionBtn.disabled = true;
+    } else if (otherRunning) {
+      meta.textContent = cached > 0
+        ? `本篇已缓存 ${cached}/${total} 句，需等待或先取消另一篇任务`
+        : `本篇共 ${total} 句，需等待或先取消另一篇任务`;
+      mode = 'locked';
+      actionBtn.className = 'news-preanalyze-btn';
+      actionBtn.textContent = cached > 0 ? `预分析剩余 ${total - cached} 句` : `预分析全篇（${total} 句）`;
+      actionBtn.disabled = true;
+    } else if (sameTask && sameTask.status === 'done' && sameTask.failed > 0) {
+      const remaining = total - cached;
+      const pct = Math.max(0, Math.min(100, Math.round((cached / Math.max(1, total)) * 100)));
+      bar.hidden = false;
+      fill.style.width = `${pct}%`;
+      fill.classList.add('is-warn');
+      meta.textContent = `已完成 ${cached}/${total} 句，${sameTask.failed} 句失败`;
+      mode = 'retry';
+      actionBtn.className = 'news-preanalyze-btn is-primary';
+      actionBtn.textContent = busy ? '正在启动…' : `重试失败的 ${remaining} 句`;
+      actionBtn.disabled = busy;
+    } else if (sameTask && sameTask.status === 'failed') {
+      const remaining = total - cached;
+      meta.textContent = `预分析已中止（已缓存 ${cached}/${total} 句）`;
+      mode = 'idle';
+      actionBtn.className = 'news-preanalyze-btn is-primary';
+      actionBtn.textContent = busy ? '正在启动…' : (cached > 0 ? `继续预分析剩余 ${remaining} 句` : `重新预分析全篇（${total} 句）`);
+      actionBtn.disabled = busy;
+    } else if (sameTask && sameTask.status === 'cancelled') {
+      const remaining = total - cached;
+      meta.textContent = `已取消（已缓存 ${cached}/${total} 句）`;
+      mode = 'idle';
+      actionBtn.className = 'news-preanalyze-btn is-primary';
+      actionBtn.textContent = busy ? '正在启动…' : (cached > 0 ? `预分析剩余 ${remaining} 句` : `预分析全篇（${total} 句）`);
+      actionBtn.disabled = busy;
+    } else {
+      const remaining = total - cached;
+      meta.textContent = cached > 0 ? `已缓存 ${cached}/${total} 句` : `共 ${total} 句，点击后后台逐句预分析`;
+      mode = 'idle';
+      actionBtn.className = 'news-preanalyze-btn is-primary';
+      actionBtn.textContent = busy ? '正在启动…' : (cached > 0 ? `预分析剩余 ${remaining} 句` : `预分析全篇（${total} 句）`);
+      actionBtn.disabled = busy;
+    }
+
+    // Error display: action error takes priority, otherwise show same-article task failure reason.
+    const shownError = error || (sameTask && !sameRunning && (sameTask.status === 'failed' || sameTask.failed > 0) ? sameTask.error : null);
+    if (shownError) {
+      const retryCb = shownError.retryable && !otherRunning && !sameRunning
+        ? () => (mode === 'retry' ? preanalyzer.retry() : preanalyzer.start())
+        : null;
+      problem.replaceChildren(errorLine(shownError, retryCb));
+    } else {
+      problem.replaceChildren();
+    }
+  }
+
+  render(current);
+  return {box, render};
+}
+
+// -> {setStatus({state, errors}), setPreanalyze(state)}
+export function mountDock(layer, {onRetokenize, preanalyzer = null}) {
   const dock = node('div', 'news-dock');
   const menu = node('div', 'news-dock-menu');
   menu.hidden = true;
-  const model = modelRow();
+  const model = modelRow({onSettingsChange: () => preanalyzer?.onSettingsChanged?.()});
+  const preanalyzeUi = preanalyzer ? preanalyzeSection(preanalyzer) : null;
   const errors = node('div', 'news-dock-errors');
   const retokenize = node('button', 'news-dock-action', '重新分词');
   retokenize.type = 'button';
   retokenize.addEventListener('click', () => onRetokenize());
-  menu.append(model.row, themeRow(), errors, retokenize);
+  menu.append(...[model.row, themeRow(), preanalyzeUi?.box, errors, retokenize].filter(Boolean));
   const button = node('button', 'news-dock-button');
   button.type = 'button';
   button.setAttribute('aria-expanded', 'false');
 
+  let markerStatus = {state: 'tokenizing', errors: []};
+  let preanalyzeState = preanalyzer ? preanalyzer.getState() : null;
+
+  function renderButton() {
+    const {state} = markerStatus;
+    if (state !== 'ready' || !preanalyzeState) {
+      button.textContent = LABELS[state] || state;
+      button.dataset.state = state;
+      return;
+    }
+    const {total, cached, task} = preanalyzeState;
+    const sameTask = task && task.same_article ? task : null;
+    if (sameTask && sameTask.status === 'running') {
+      button.textContent = `预分析 ${sameTask.completed}/${sameTask.total}`;
+      button.dataset.state = 'preanalyzing';
+    } else if (total > 0 && cached >= total) {
+      button.textContent = '已预分析';
+      button.dataset.state = 'ready';
+    } else if (sameTask && ((sameTask.status === 'done' && sameTask.failed > 0) || sameTask.status === 'failed')) {
+      button.textContent = `预分析 ${cached}/${total}`;
+      button.dataset.state = 'warn';
+    } else {
+      button.textContent = LABELS[state] || state;
+      button.dataset.state = state;
+    }
+  }
+
   function setMenuOpen(open) {
     menu.hidden = !open;
     button.setAttribute('aria-expanded', String(open));
-    if (open) model.load();
-    else model.close();
+    if (open) {
+      model.load();
+      preanalyzer?.onMenuOpen?.();
+    } else {
+      model.close();
+    }
   }
 
   button.addEventListener('click', () => setMenuOpen(menu.hidden));
@@ -307,12 +501,18 @@ export function mountDock(layer, {onRetokenize}) {
   });
   dock.append(menu, button);
   layer.append(dock);
+  renderButton();
 
   return {
     setStatus({state, errors: list}) {
-      button.textContent = LABELS[state] || state;
-      button.dataset.state = state;
+      markerStatus = {state, errors: list};
+      renderButton();
       errors.replaceChildren(...list.map(info => errorLine(info, onRetokenize)));
+    },
+    setPreanalyze(nextState) {
+      preanalyzeState = nextState;
+      preanalyzeUi?.render(nextState);
+      renderButton();
     },
   };
 }

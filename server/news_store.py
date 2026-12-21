@@ -10,8 +10,8 @@ import time
 from pathlib import Path
 
 GLOSS_TTL = 7 * 86400
-ANALYSIS_TTL = 86400
-ANALYSIS_MAX_ENTRIES = 1000
+ANALYSIS_TTL = 7 * 86400
+ANALYSIS_MAX_ENTRIES = 5000
 
 ID_RE = re.compile(r'[0-9a-f]{8,64}')   # names of the article folders older versions kept
 DEFAULT_PROVIDER = 'codebuddy'
@@ -77,6 +77,23 @@ class NewsStore:
         if row is None or self.now() - row[1] > ANALYSIS_TTL:
             return None
         return row[0]
+
+    def analysis_cached_keys(self, cache_keys):
+        keys = list(dict.fromkeys(k for k in cache_keys if isinstance(k, str) and k))
+        if not keys:
+            return set()
+        cutoff = self.now() - ANALYSIS_TTL
+        found = set()
+        with self._db() as db:
+            for i in range(0, len(keys), 500):
+                chunk = keys[i:i + 500]
+                placeholders = ','.join('?' * len(chunk))
+                rows = db.execute(
+                    f'SELECT cache_key FROM analysis_cache WHERE cache_key IN ({placeholders}) AND ts >= ?',
+                    (*chunk, cutoff),
+                ).fetchall()
+                found.update(row[0] for row in rows)
+        return found
 
     def analysis_put(self, cache_key, analysis_text):
         now = self.now()

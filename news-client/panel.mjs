@@ -20,6 +20,7 @@
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
 import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
+import {paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
 
 export const MAX_ROUNDS = 6;
@@ -27,7 +28,6 @@ export const MAX_ROUNDS = 6;
 // later question rejected, and a very long paragraph is sent as the stretch around the sentence.
 const MAX_HISTORY_TEXT = 4000;
 const MAX_ANALYSIS = 20000;
-const MAX_PARAGRAPH = 4000;
 const WIDE = matchMedia('(min-width: 900px) and (orientation: landscape)');
 const COARSE = matchMedia('(pointer: coarse)');
 const OPEN_PX = 60;  // upward drag on the handle that opens the sheet to full screen
@@ -178,15 +178,6 @@ function section(name, label) {
 }
 
 const cut = (text, limit) => text.length > limit ? text.slice(0, limit) : text;
-
-// The paragraph, or for one over the server's limit the stretch of it around the sentence.
-function paragraphFor(paragraph, sentence) {
-  if (paragraph.length <= MAX_PARAGRAPH) return paragraph;
-  const at = Math.max(0, paragraph.indexOf(sentence));
-  const room = Math.max(0, MAX_PARAGRAPH - sentence.length);
-  const start = Math.max(0, Math.min(at - Math.floor(room / 2), paragraph.length - MAX_PARAGRAPH));
-  return paragraph.slice(start, start + MAX_PARAGRAPH);
-}
 
 function clientTzOffsetMin() {
   const offset = -new Date().getTimezoneOffset();

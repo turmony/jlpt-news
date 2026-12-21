@@ -123,16 +123,16 @@ class AccessTests(base.NewsHTTPBase):
         self.assertEqual(self.call('GET', LOADER)[2], raw)
         self.assertEqual(self.call('HEAD', LOADER, cookie=False)[0], 200)
         # The site's own text for this exact script is what make_news_loader.py writes.
-        self.assertEqual(script, loader_script(ORIGIN, SITES, debug=True))
+        self.assertEqual(script, loader_script(ORIGIN, SITES, debug=False))
 
     def test_loader_debug_overlay_follows_news_debug(self):
         _status, _response, raw = self.call('GET', LOADER, cookie=False)
-        self.assertIn('"debug": true', raw.decode())
-        self.assertIn("'jlpt-news-debug'", raw.decode())
-        self.config['news_debug'] = False
-        _status, _response, raw = self.call('GET', LOADER, cookie=False)
         self.assertIn('"debug": false', raw.decode())
         self.assertNotIn('jlpt-news-debug', raw.decode())
+        self.config['news_debug'] = True
+        _status, _response, raw = self.call('GET', LOADER, cookie=False)
+        self.assertIn('"debug": true', raw.decode())
+        self.assertIn("'jlpt-news-debug'", raw.decode())
 
     def test_startup_refuses_a_news_debug_that_is_not_a_boolean(self):
         for bad in ('false', 0, None):

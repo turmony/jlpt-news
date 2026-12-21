@@ -148,8 +148,8 @@ def sites(config):
 
 
 def debug_enabled(config):
-    """`news_debug`: whether the loader shows its on-screen debug lines. Optional, default true."""
-    value = config.get('news_debug', True)
+    """`news_debug`: whether the loader shows its on-screen debug lines. Optional, default false."""
+    value = config.get('news_debug', False)
     if not isinstance(value, bool):
         raise ValueError(f'news_debug must be true or false, not {value!r}')
     return value
@@ -171,7 +171,7 @@ def allowed_origins(config):
 # Userscripts only replaces an installed loader (through @updateURL) when the served @version is higher,
 # while the main script updates on every page load. The version is shown in the script name, so a phone's
 # script list tells which loader is installed.
-LOADER_VERSION = 7
+LOADER_VERSION = 8
 
 
 def _line(text):
@@ -413,7 +413,7 @@ _BODY = r"""(function () {
 """
 
 
-def loader_script(base, site_list, debug=True):
+def loader_script(base, site_list, debug=False):
     """The loader `.user.js`, the same for every device. With debug, it shows its on-screen trace (see _DEBUG_ON)."""
     base = base.rstrip('/')
     config = {'base': base, 'sites': site_list, 'debug': bool(debug)}

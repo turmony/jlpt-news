@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from server.news_store import ANALYSIS_TTL, GLOSS_TTL, NewsStore
+from server.news_store import ANALYSIS_MAX_ENTRIES, ANALYSIS_TTL, GLOSS_TTL, NewsStore
 
 
 class Clock:
@@ -40,19 +40,29 @@ class StoreTests(unittest.TestCase):
         self.assertEqual(self.store.glossary_get('m2', '走る', '動詞'), 'fresh')
         self.assertIsNone(self.store.glossary_get('m1', '走る', '動詞'))
 
-    def test_analysis_cache_expires_after_1_day_and_caps_entries(self):
-        self.assertEqual(ANALYSIS_TTL, 86400)
+    def test_analysis_cache_expires_after_7_days_caps_entries_and_checks_batches(self):
+        self.assertEqual(ANALYSIS_TTL, 7 * 86400)
+        self.assertEqual(ANALYSIS_MAX_ENTRIES, 5000)
         self.store.analysis_put('k1', '<analysis><translation>译文1</translation></analysis>')
         self.assertEqual(self.store.analysis_get('k1'), '<analysis><translation>译文1</translation></analysis>')
         self.assertIsNone(self.store.analysis_get('missing'))
+        self.assertEqual(self.store.analysis_cached_keys(['k1', 'missing', 'k1']), {'k1'})
         self.clock.t += ANALYSIS_TTL - 1
         self.assertEqual(self.store.analysis_get('k1'), '<analysis><translation>译文1</translation></analysis>')
+        self.assertEqual(self.store.analysis_cached_keys(['k1']), {'k1'})
         self.clock.t += 2
         self.assertIsNone(self.store.analysis_get('k1'))
+        self.assertEqual(self.store.analysis_cached_keys(['k1']), set())
         self.store.analysis_put('k2', '<analysis><translation>译文2</translation></analysis>')
         self.store.cleanup()
         self.assertIsNone(self.store.analysis_get('k1'))
         self.assertEqual(self.store.analysis_get('k2'), '<analysis><translation>译文2</translation></analysis>')
+
+        # Batch lookup > 500 keys handles SQLite variable chunking cleanly.
+        many = [f'bulk-{i}' for i in range(600)]
+        self.store.analysis_put('bulk-0', '<translation>0</translation>')
+        self.store.analysis_put('bulk-599', '<translation>599</translation>')
+        self.assertEqual(self.store.analysis_cached_keys(many), {'bulk-0', 'bulk-599'})
 
         with mock.patch('server.news_store.ANALYSIS_MAX_ENTRIES', 3):
             for i in range(1, 6):

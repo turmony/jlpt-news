@@ -20,7 +20,9 @@ KNOWN_LOADERS = {2: '19e433483d126383af0f7af072df19ee6051eaaba533980b72461a385b2
                  # v6 replaces Asahi with 47NEWS and news.jp (47リポーターズ): template unchanged.
                  6: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c',
                  # v7 adds Asahi (www.asahi.com + digital.asahi.com, mobile /sp/ + desktop): template unchanged.
-                 7: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c'}
+                 7: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c',
+                 # v8 defaults news_debug to False (top-left debug overlay off unless enabled): template unchanged.
+                 8: 'acdd610b9232cd8d05e05ddea98a4fc59273e8fbb007eab7378a6e3debb5899c'}
 
 
 def site(**changes):
@@ -195,7 +197,7 @@ class SitesTests(unittest.TestCase):
 
     def test_loader_has_metadata_matches_and_config(self):
         second = site(name='NHK', origin='https://www3.nhk.or.jp', match='https://www3.nhk.or.jp/news/*')
-        text = loader_script('https://jlpt.example', [DEFAULT_SITES[0], second])
+        text = loader_script('https://jlpt.example', [DEFAULT_SITES[0], second], debug=True)
         self.assertTrue(text.startswith('// ==UserScript==\n'))
         self.assertIn(f'\n// @name         JLPT 新闻查词 v{LOADER_VERSION}\n', text)
         self.assertIn(f'\n// @version      {LOADER_VERSION}\n', text)
@@ -236,8 +238,10 @@ class SitesTests(unittest.TestCase):
             self.assertEqual(done.returncode, 0, done.stderr)
 
     def test_debug_switch_controls_the_overlay_and_config(self):
-        on = loader_script('https://jlpt.example', [DEFAULT_SITES[0]])
+        off_default = loader_script('https://jlpt.example', [DEFAULT_SITES[0]])
+        on = loader_script('https://jlpt.example', [DEFAULT_SITES[0]], debug=True)
         off = loader_script('https://jlpt.example', [DEFAULT_SITES[0]], debug=False)
+        self.assertEqual(off_default, off)
         self.assertIs(config_of(on)['debug'], True)
         self.assertIs(config_of(off)['debug'], False)
         for marker in ("'jlpt-news-debug'", "mode: 'open'", 'JLPT 调试', '2147483647', 'safe-area-inset-top'):
@@ -272,7 +276,7 @@ class SitesTests(unittest.TestCase):
             f'(KNOWN_LOADERS[{LOADER_VERSION + 1}] = {digest!r}); current LOADER_VERSION={LOADER_VERSION}')
 
     def test_news_debug_must_be_a_boolean(self):
-        self.assertIs(debug_enabled({}), True)
+        self.assertIs(debug_enabled({}), False)
         self.assertIs(debug_enabled({'news_debug': True}), True)
         self.assertIs(debug_enabled({'news_debug': False}), False)
         for bad in ('false', 'true', '0', 'no', None, 0, 1, [], {}):

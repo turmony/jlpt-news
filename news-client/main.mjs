@@ -7,6 +7,7 @@ import {mountTheme} from './theme.mjs';
 import {mountDock} from './dock.mjs';
 import {Marker, whenTouchable} from './marks.mjs';
 import {mountLoupe} from './loupe.mjs';
+import {createPreanalyzer} from './preanalyze.mjs';
 import {mountReader} from './reader.mjs';
 import {mountWordCard} from './wordcard.mjs';
 import {mountPanel} from './panel.mjs';
@@ -57,9 +58,18 @@ if (!site) {
   const {layer} = mountUi();
   mountTheme(layer);
   let marker;
-  const dock = mountDock(layer, {onRetokenize: () => marker.retokenize()});
-  marker = new Marker(site, {onStatus: status => { dock.setStatus(status); logStatus(status); }});
+  let dock;
+  let preanalyzer;
+  marker = new Marker(site, {
+    onStatus: status => {
+      dock?.setStatus(status);
+      preanalyzer?.setMarkerState(status.state);
+      logStatus(status);
+    },
+  });
   const logStatus = statusLogger(marker); // onStatus is first called by marker.start()
+  preanalyzer = createPreanalyzer(marker, {onChange: state => dock?.setPreanalyze(state)});
+  dock = mountDock(layer, {onRetokenize: () => marker.retokenize(), preanalyzer});
   mountWordCard(layer);
   mountLoupe(layer);
   mountPanel(layer, marker);
