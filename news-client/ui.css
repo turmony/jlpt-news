@@ -517,7 +517,20 @@
 .news-card-word { font-size: 22px; font-weight: 600; }
 .news-card-reading { color: var(--accent-ink); font-size: 16px; }
 .news-card-accent { margin-left: 1px; color: var(--muted); font-size: 0.85em; font-weight: 400; }
-.news-card-pos, .news-card-lemma { color: var(--muted); font-size: 14px; }
+.news-card-pos { color: var(--muted); font-size: 13.5px; }
+.news-card-lemma {
+  margin-top: 2px;
+  color: var(--muted);
+  font-size: 14px;
+}
+.news-card-lemma-word {
+  color: var(--text);
+  font-weight: 600;
+}
+.news-card-lemma-reading {
+  color: var(--accent-ink);
+  font-size: 13.5px;
+}
 .news-card-lemma[hidden] { display: none; }
 .news-card-expand {
   display: flex;

@@ -42,6 +42,10 @@ class FakeNode {
     for (const fn of this.listeners.get('click') || []) fn({target: this});
   }
   append(...items) {
+    if (this._text && this.children.length === 0) {
+      this.children.push(this._text);
+      this._text = '';
+    }
     for (const item of items) {
       if (item && item._isFrag) {
         this.append(...item.children);
@@ -349,6 +353,83 @@ test('word card merge preserves inflected compound lemma and reading', async () 
   layer.find(n => n.getAttribute('data-dir') === 'right').click();
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '引き受け');
-  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：引き受ける');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：引き受ける（ひきうける）');
   assert.deepEqual(glossCalls.at(-1), {lemma: '引き受ける', reading: 'ひきうける', pos: '動詞'});
+});
+
+test('single inflected word and te/ta/passive/negated expansions always show dictionary base form and reading', async () => {
+  const glossCalls = [];
+  const vocabCalls = [];
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/api/news/gloss')) {
+      glossCalls.push(body);
+      return jsonRes({meaning: `${body.lemma}的释义`});
+    }
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      vocabCalls.push(body);
+      return jsonRes({configured: false, candidates: []});
+    }
+    throw new Error('unexpected ' + url);
+  };
+
+  // 1) Single inflected verb token (買っ from 買って): shows 原形：買う（かう） and queries gloss with lemma reading.
+  const teTokens = [
+    {s: '買っ', r: 'かっ', l: '買う', lr: 'かう', p: '動詞', a: '0', t: true},
+    {s: 'て', r: 'て', l: 'て', p: '助詞', t: true},
+  ];
+  showWordCard(tokenEl, teTokens[0], 1, 0, '買って', teTokens);
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：買う（かう）');
+  assert.deepEqual(glossCalls.at(-1), {lemma: '買う', reading: 'かう', pos: '動詞'});
+
+  // 2) Expanding right across て (買って): keeps 原形：買う（かう）, accent [0], and queries 買う instead of 買って.
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '買って');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：買う（かう）');
+  assert.equal(layer.find(n => n.className === 'news-card-accent').textContent, '[0]');
+  assert.deepEqual(glossCalls.at(-1), {lemma: '買う', reading: 'かう', pos: '動詞'});
+  assert.equal(vocabCalls.at(-1).lemma, '買う');
+
+  // 3) Expanding across た on kana-written verb (とまっ + た -> とまった): keeps 原形：止まる（とまる） and ob: とまる.
+  const taTokens = [
+    {s: 'とまっ', r: 'とまっ', l: '止まる', ob: 'とまる', lr: 'とまる', p: '動詞', a: '0', t: true},
+    {s: 'た', r: 'た', l: 'た', p: '助動詞', t: true},
+  ];
+  showWordCard(tokenEl, taTokens[0], 2, 0, 'とまった', taTokens);
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, 'とまった[0]');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：止まる（とまる）');
+  assert.equal(glossCalls.at(-1).lemma, '止まる');
+  assert.equal(vocabCalls.at(-1).orth_base, 'とまる');
+
+  // 4) Compound verb + ta-form (疲れ + 切っ + た -> 疲れ切った): strips た and gives 原形：疲れ切る（つかれきる）.
+  const compTa = [
+    {s: '疲れ', r: 'つかれ', l: '疲れる', lr: 'つかれる', p: '動詞', t: true},
+    {s: '切っ', r: 'きっ', l: '切る', lr: 'きる', p: '動詞', t: true},
+    {s: 'た', r: 'た', l: 'た', p: '助動詞', t: true},
+  ];
+  showWordCard(tokenEl, compTa[0], 3, 0, '疲れ切った', compTa);
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '疲れ切った');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：疲れ切る（つかれきる）');
+  assert.deepEqual(glossCalls.at(-1), {lemma: '疲れ切る', reading: 'つかれきる', pos: '動詞'});
+
+  // 5) Negated i-adjective + ta-form (面白く + なかっ + た -> 面白くなかった): gives 原形：面白い（おもしろい）.
+  const negAdj = [
+    {s: '面白く', r: 'おもしろく', l: '面白い', lr: 'おもしろい', p: '形容詞', a: '4', t: true},
+    {s: 'なかっ', r: 'なかっ', l: '無い', ob: 'ない', lr: 'ない', p: '形容詞', t: true},
+    {s: 'た', r: 'た', l: 'た', p: '助動詞', t: true},
+  ];
+  showWordCard(tokenEl, negAdj[0], 4, 0, '面白くなかった', negAdj);
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '面白くなかった');
+  assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：面白い（おもしろい）');
+  assert.deepEqual(glossCalls.at(-1), {lemma: '面白い', reading: 'おもしろい', pos: '形容詞'});
 });

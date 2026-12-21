@@ -23,6 +23,8 @@ const STATUS_MISTAKE = 1;
 const STATUS_MASTERED = 2;
 const STATUS_IGNORED = 3;
 const EDGE_POS = new Set(['補助記号', '記号', '空白']);
+const PREDICATE_POS = new Set(['動詞', '形容詞', '形状詞']);
+const INFLECTION_PARTICLES = new Set(['て', 'で', 'ば', 'たり', 'だり', 'つつ', 'ながら', 'ちゃ', 'じゃ', 'って']);
 const MAX_EXPAND_TOKENS = 6;
 
 let layer = null;
@@ -30,6 +32,29 @@ let current = null; // {root, tokenEl, token, tokens, originIndex, start, end, h
 
 function canExpandToken(tok) {
   return Boolean(tok && !EDGE_POS.has(tok.p) && typeof tok.s === 'string' && tok.s.trim());
+}
+
+function isTrailingInflection(tok, prev) {
+  if (!tok) return false;
+  if (tok.p === '助動詞') return true;
+  if (tok.p === '助詞' && (INFLECTION_PARTICLES.has(tok.s) || INFLECTION_PARTICLES.has(tok.l))) return true;
+  // UniDic tags auxiliary ない (as in 面白くなかった) as 形容詞 with l='無い'/ob='ない'.
+  if (tok.p === '形容詞' && (tok.l === '無い' || tok.ob === 'ない' || tok.s === 'ない' || tok.s === 'なかっ')
+      && prev && (prev.p === '形容詞' || prev.p === '動詞')) {
+    return true;
+  }
+  return false;
+}
+
+function stripTrailingInflections(slice) {
+  let end = slice.length - 1;
+  while (end > 0 && isTrailingInflection(slice[end], slice[end - 1])) {
+    end -= 1;
+  }
+  if (end < slice.length - 1 && PREDICATE_POS.has(slice[end].p)) {
+    return slice.slice(0, end + 1);
+  }
+  return slice;
 }
 
 function inferMergedPos(slice) {
@@ -47,24 +72,41 @@ function mergeTokens(tokens, start, end) {
   if (!Array.isArray(tokens) || start === end) return tokens?.[start] || null;
   const slice = tokens.slice(start, end + 1);
   const surface = slice.map(t => t.s).join('');
-  const prefix = slice.slice(0, -1).map(t => t.s).join('');
-  const last = slice[slice.length - 1];
-  const lastOrth = last.ob || last.l || last.s;
-  const lastLemma = last.l || last.s;
-  const lemma = prefix + lastOrth;
   const hasReading = slice.some(t => t.r || t.lr);
   const reading = hasReading ? slice.map(t => t.r || t.s).join('') : '';
-  const lemmaReading = hasReading
-    ? slice.slice(0, -1).map(t => t.r || t.s).join('') + (last.lr || last.r || last.s)
-    : '';
+
+  const core = stripTrailingInflections(slice);
+  let lemma;
+  let orthBase = '';
+  let lemmaReading = '';
+  let accent = '';
+  if (core.length === 1 && core.length < slice.length) {
+    const base = core[0];
+    lemma = base.l || base.ob || base.s;
+    if (base.ob && base.ob !== lemma) orthBase = base.ob;
+    lemmaReading = base.lr || base.r || '';
+    if (base.a) accent = base.a;
+  } else {
+    const prefix = core.slice(0, -1).map(t => t.s).join('');
+    const last = core[core.length - 1];
+    const lastOrth = last.ob || last.l || last.s;
+    const lastLemma = last.l || last.s;
+    lemma = prefix + lastOrth;
+    if (lastLemma !== lastOrth) orthBase = prefix + lastLemma;
+    lemmaReading = hasReading
+      ? core.slice(0, -1).map(t => t.r || t.s).join('') + (last.lr || last.r || last.s)
+      : '';
+  }
+
   const merged = {
     s: surface,
     r: reading,
     l: lemma,
-    p: inferMergedPos(slice),
+    p: inferMergedPos(core),
     t: true,
   };
-  if (lastLemma !== lastOrth) merged.ob = prefix + lastLemma;
+  if (accent) merged.a = accent;
+  if (orthBase) merged.ob = orthBase;
   if (lemmaReading && lemmaReading !== reading) merged.lr = lemmaReading;
   return merged;
 }
@@ -159,7 +201,7 @@ function lookupGloss(state, meaning) {
   meaning.replaceChildren(progressLine('正在查询释义…'));
   place(state);
   const {token} = state;
-  const reading = state.start < state.end ? (token.lr || token.r || '') : (token.r || '');
+  const reading = token.lr || token.r || '';
   const body = {lemma: (token.l || token.s).slice(0, 50), reading: reading.slice(0, 100), pos: (token.p || '').slice(0, 50)};
   (async () => {
     let shown;
@@ -488,9 +530,16 @@ function renderHeader(state) {
   posEl.textContent = POS[token.p] || token.p || '未知词性';
   const hasLemma = !!token.l && token.l !== token.s;
   if (hasLemma) {
-    const form = node('span', '', token.l);
+    const parts = ['原形：'];
+    const form = node('span', 'news-card-lemma-word', token.l);
     form.lang = 'ja';
-    lemmaEl.replaceChildren('原形：', form);
+    parts.push(form);
+    if (token.lr && token.lr !== token.l) {
+      const lr = node('span', 'news-card-lemma-reading', `（${token.lr}）`);
+      lr.lang = 'ja';
+      parts.push(lr);
+    }
+    lemmaEl.replaceChildren(...parts);
     lemmaEl.hidden = false;
   } else {
     lemmaEl.replaceChildren();
