@@ -348,15 +348,21 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
         static = self.root / 'static'
         static.mkdir()
         (static / 'index.html').write_text('home')
-        xml = [
+        xml_hit = [
             '<analysis><translation>在开幕之际发表了讲话。</translation><grammar>',
             '<item related="true"><form>〜にあたり</form><level>N2</level><brief>大模型简介</brief>'
             '<connection>大模型接续</connection><usage>表示在开幕之际</usage><confusable>不要显示</confusable></item>',
+            '<item related="false"><form>〜ている</form><level>N5</level><brief>多余第二条</brief>'
+            '<connection>て形</connection><usage>应被截断</usage></item>',
+            '</grammar></analysis>',
+        ]
+        xml_miss = [
+            '<analysis><translation>有可能下雨。</translation><grammar>',
             '<item related="false"><form>〜おそれがある</form><level>N3</level><brief>有…的可能</brief>'
             '<connection>动辞书形+おそれがある</connection><usage>原样保留</usage><confusable>〜かもしれない</confusable></item>',
             '</grammar></analysis>',
         ]
-        fake_hub = FakeHub(script=[('chunks', xml, 0)])
+        fake_hub = FakeHub(script=[('chunks', xml_hit, 0), ('chunks', xml_miss, 0)])
         self.addCleanup(fake_hub.close)
         cfg = {
             'state': str(self.root),
@@ -400,14 +406,29 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
             if name:
                 events.append((name, json.loads('\n'.join(data))))
         grammars = [d for n, d in events if n == 'grammar']
-        self.assertEqual(len(grammars), 2)
-        g_hit, g_miss = grammars
+        self.assertEqual(len(grammars), 1)
+        g_hit = grammars[0]
         self.assertEqual(g_hit['source'], 'kanzen')
         self.assertEqual(g_hit['kanzen']['key'], 'N2:1-01-2')
         self.assertTrue(g_hit['kanzen']['sync_configured'])
         self.assertEqual(g_hit['connection'], '名・動辞書形 + に際して・にあたって')
         self.assertEqual(g_hit['usage'], '表示在开幕之际')
         self.assertEqual(g_hit['confusable'], '')
+
+        # Unmatched grammar on another sentence passes through untouched.
+        status_m, raw_m = post('/api/news/analyze', {'paragraph': '雨が降るおそれがある。', 'tokens': list('雨が降るおそれがある。'), 'start': None, 'end': None})
+        self.assertEqual(status_m, 200)
+        events_m = []
+        for frame in raw_m.decode('utf-8').split('\n\n'):
+            name, data = None, []
+            for line in frame.splitlines():
+                if line.startswith('event: '):
+                    name = line[7:]
+                elif line.startswith('data: '):
+                    data.append(line[6:])
+            if name:
+                events_m.append((name, json.loads('\n'.join(data))))
+        g_miss = [d for n, d in events_m if n == 'grammar'][0]
         self.assertNotIn('source', g_miss)
         self.assertEqual(g_miss['confusable'], '〜かもしれない')
 
@@ -417,11 +438,23 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
         forgot = json.loads(body)
         self.assertEqual(forgot['state']['forget_count'], 1)
 
-        # Cached analyze replay also reflects updated forget_count!
+        # Cached analyze replay also reflects updated forget_count and keeps 1-item cap!
         status2, raw2 = post('/api/news/analyze', analyze_req)
         self.assertEqual(status2, 200)
-        self.assertEqual(len(fake_hub.requests), 1, 'second analyze served from 1-day cache')
-        self.assertIn('"forget_count": 1', raw2.decode('utf-8'))
+        self.assertEqual(len(fake_hub.requests), 2, 'second analyze served from cache')
+        events2 = []
+        for frame in raw2.decode('utf-8').split('\n\n'):
+            name, data = None, []
+            for line in frame.splitlines():
+                if line.startswith('event: '):
+                    name = line[7:]
+                elif line.startswith('data: '):
+                    data.append(line[6:])
+            if name:
+                events2.append((name, json.loads('\n'.join(data))))
+        grammars2 = [d for n, d in events2 if n == 'grammar']
+        self.assertEqual(len(grammars2), 1)
+        self.assertEqual(grammars2[0]['kanzen']['forget_count'], 1)
 
         st, body = post('/api/news/grammar/undo', forgot['undo'])
         self.assertEqual(st, 200)

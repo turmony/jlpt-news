@@ -43,6 +43,7 @@ MAX_CHARS = 20000           # in all paragraphs of one tokenize request
 MAX_PARAGRAPH = 4000        # a paragraph sent with an analysis or follow-up
 MAX_TOKENS = 400            # words in that sentence
 MAX_TOKEN = 100             # characters in one word
+MAX_GRAMMAR_ITEMS = 1       # keep at most one core grammar point per analysis
 
 R_NO_MODEL = '请先点右下角按钮，在菜单里选择模型'
 R_NO_HUB = '未配置 CodeBuddy 网关'
@@ -635,7 +636,16 @@ class NewsService:
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
         if any(name != 'extra' for name, _ in cached_events):
-            for name, data in cached_events:
+            # Keep at most MAX_GRAMMAR_ITEMS grammar items, preferring a related item if present.
+            grammar_indices = [i for i, (name, _) in enumerate(cached_events) if name == 'grammar']
+            keep_grammar = set()
+            if grammar_indices:
+                related_indices = [i for i in grammar_indices if cached_events[i][1].get('related')]
+                chosen = (related_indices + [i for i in grammar_indices if i not in related_indices])[:MAX_GRAMMAR_ITEMS]
+                keep_grammar = set(chosen)
+            for idx, (name, data) in enumerate(cached_events):
+                if name == 'grammar' and idx not in keep_grammar:
+                    continue
                 self._emit_analysis_event(emit, name, data)
             emit('done', {'analysis_text': cached})
             return True
@@ -700,13 +710,20 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
+            grammar_emitted = [0]
 
             def send(events):
+                emitted_any = False
                 for name, data in events:
                     if name != 'extra':
                         sections[0] += 1
+                    if name == 'grammar':
+                        if grammar_emitted[0] >= MAX_GRAMMAR_ITEMS:
+                            continue
+                        grammar_emitted[0] += 1
                     self._emit_analysis_event(emit, name, data)
-                return bool(events)
+                    emitted_any = True
+                return emitted_any
 
             def on_text(chunk):
                 parts.append(chunk)

@@ -1161,14 +1161,27 @@ test('tapping a word to look it up closes an open dock and model picker',()=>wit
 // The FakeHub answers analyses with the spec §5 XML in pieces and questions with plain text; what it
 // received is read back from news-hub-requests.json in the state dir.
 // items: [form, level, brief, related=false, {connection, usage, confusable}]
-function analysisChunks({selection,translation,items=[]}) {
+function analysisChunks({selection,translation,particles=[],voices=[],items=[]}) {
   const out=['<analysis>'];
   if(selection) out.push(`<selection><reading>${selection[0]}</reading><role>${selection[1]}</role><meaning>${selection[2]}</meaning></selection>`);
   if(translation) out.push(`<translation>${translation}</translation>`);
-  out.push('<grammar>');
-  for(const [form,level,brief,related=false,more={}] of items) out.push(`<item related="${related}"><form>${form}</form><level>${level}</level><brief>${brief}</brief>`
-    +`<connection>${more.connection??'接续说明'}</connection><usage>${more.usage??'用法说明'}</usage>${more.confusable?`<confusable>${more.confusable}</confusable>`:''}</item>`);
-  out.push('</grammar></analysis>');
+  if(particles.length) {
+    out.push('<particles>');
+    for(const [phrase,mark,role,usage] of particles) out.push(`<particle><phrase>${phrase}</phrase><mark>${mark}</mark><role>${role}</role><usage>${usage}</usage></particle>`);
+    out.push('</particles>');
+  }
+  if(voices.length) {
+    out.push('<voices>');
+    for(const [phrase,category,usage] of voices) out.push(`<voice><phrase>${phrase}</phrase><category>${category}</category><usage>${usage}</usage></voice>`);
+    out.push('</voices>');
+  }
+  if(items.length) {
+    out.push('<grammar>');
+    for(const [form,level,brief,related=false,more={}] of items) out.push(`<item related="${related}"><form>${form}</form><level>${level}</level><brief>${brief}</brief>`
+      +`<connection>${more.connection??'接续说明'}</connection><usage>${more.usage??'用法说明'}</usage>${more.confusable?`<confusable>${more.confusable}</confusable>`:''}</item>`);
+    out.push('</grammar>');
+  }
+  out.push('</analysis>');
   return out;
 }
 const analyzeStep=(spec,delay=0)=>['chunks',analysisChunks(spec),delay];
@@ -1176,10 +1189,12 @@ const S1_TEXT='台風は強い勢力で島に接近するおそれがありま�
 const S2_TEXT='気象庁は早めの準備を呼びかけました。';
 const P1=S1_TEXT+S2_TEXT; // both sentences are the first paragraph of the body
 const S1_WORDS=['台風','は','強い','勢力','で','島','に','接近','する','おそれ','が','あり','ます','。'];
-const S1_WHOLE={translation:'台风可能以强劲的势力接近岛屿。',items:[['〜は','N5','提示主题'],['〜で','N5','表示状态、方式'],
-  ['〜おそれがある','N3','有…的可能（多指坏事）',false,{connection:'动词辞书形＋おそれがある',usage:'表示台风有接近岛屿的可能',confusable:'〜かもしれない 不限于坏事'}]]};
+const S1_WHOLE={translation:'台风可能以强劲的势力接近岛屿。',
+  particles:[['強い勢力で','で','状态·方式','修饰「接近する」，说明台风以强劲势力接近'],['島に','に','到达点','修饰「接近する」，表示台风接近的目标']],
+  items:[['〜おそれがある','N3','有…的可能（多指坏事）',false,{connection:'动词辞书形＋おそれがある',usage:'表示台风有接近岛屿的可能',confusable:'〜かもしれない 不限于坏事'}]]};
 const S1_PART={selection:['つよいせいりょくで','修饰「接近する」，说明台风以什么状态接近。','以强劲的势力'],translation:'台风可能以强劲的势力接近岛屿。',
-  items:[['〜は','N5','提示主题'],['〜で','N5','表示状态',true],['〜おそれがある','N3','有…的可能'],['い形容词＋名词','N5','形容词直接修饰名词',true]]};
+  particles:[['強い勢力で','で','状态·方式','修饰「接近する」']],
+  items:[['〜で','N4','表示状态',true],['〜おそれがある','N3','有…的可能']]};
 const panel=page=>page.locator('jlpt-news .news-panel');
 const analysisDone=page=>page.locator('jlpt-news .news-panel[data-analysis="done"]').waitFor();
 const headings=page=>panel(page).locator('.news-panel-body > section:not([hidden]) > h3').allInnerTexts();
@@ -1222,14 +1237,15 @@ for(const device of NEWS_DEVICES) {
     assert.equal(await panel(page).isHidden(),true);
     await pressSentence(page,A);
     await analysisDone(page);
-    assert.deepEqual(await headings(page),['原文','译文','语法']);
+    assert.deepEqual(await headings(page),['原文','译文','助词','语法']);
     assert.equal(await panel(page).locator('.news-panel-sentence').innerText(),S1_TEXT);
     assert.equal(await panel(page).locator('.news-panel-part').count(),0);
     assert.equal(await panel(page).locator('.news-panel-selection').count(),0);
     assert.equal(await panel(page).locator('.news-translation').innerText(),'台风可能以强劲的势力接近岛屿。');
-    assert.deepEqual(await forms(page),['〜は','〜で','〜おそれがある']);
-    assert.deepEqual(await panel(page).locator('.news-grammar-level').allInnerTexts(),['N5','N5','N3']);
-    assert.deepEqual(await panel(page).locator('.news-grammar-brief').allInnerTexts(),['提示主题','表示状态、方式','有…的可能（多指坏事）']);
+    assert.deepEqual(await panel(page).locator('.news-particle-role').allInnerTexts(),['状态·方式','到达点']);
+    assert.deepEqual(await forms(page),['〜おそれがある']);
+    assert.deepEqual(await panel(page).locator('.news-grammar-level').allInnerTexts(),['N3']);
+    assert.deepEqual(await panel(page).locator('.news-grammar-brief').allInnerTexts(),['有…的可能（多指坏事）']);
     assert.equal(await panel(page).locator('.news-grammar-detail:not([hidden])').count(),0);
     assert.equal(await panel(page).locator('.news-panel-status').innerText(),'');
     assert.equal(await panel(page).locator('.news-ask-input').getAttribute('placeholder'),'想问什么…');
@@ -1247,7 +1263,7 @@ for(const device of NEWS_DEVICES) {
     assert.equal(parseFloat(rowHeight)/parseFloat(rowSize),1.5,`${rowHeight} / ${rowSize}`);
     // Nothing else to press: no read-aloud or quick-question buttons.
     assert.deepEqual(await panel(page).locator('button').evaluateAll(list=>list.map(b=>b.className.split(' ')[0])),
-      ['news-panel-close','news-grammar-row','news-grammar-row','news-grammar-row','news-ask-send']);
+      ['news-panel-close','news-grammar-row','news-ask-send']);
     assert.doesNotMatch(await panel(page).innerText(),/🔊/);
     assert.deepEqual(analyses,[body(S1_WORDS)]);
     assert.match(JSON.stringify((await hubRequests(tmp))[0].messages),new RegExp(S1_TEXT));
@@ -1268,7 +1284,7 @@ for(const device of NEWS_DEVICES) {
     await panel(page).locator('.news-selection-reading').waitFor();
     await analysisDone(page);
     assert.deepEqual(await panel(page).locator('.news-panel-body > section:not([hidden])').evaluateAll(list=>list.map(s=>s.classList[1])),
-      ['news-panel-original','news-panel-selection','news-panel-translation','news-panel-grammar']);
+      ['news-panel-original','news-panel-selection','news-panel-translation','news-panel-particles','news-panel-grammar']);
     assert.equal(await panel(page).locator('.news-panel-sentence').innerText(),S1_TEXT);
     assert.equal(await panel(page).locator('.news-panel-part').innerText(),'強い勢力で');
     // The part in the panel has the colour of the part on the page.
@@ -1278,8 +1294,7 @@ for(const device of NEWS_DEVICES) {
     assert.equal(await panel(page).locator('.news-selection-reading').innerText(),'つよいせいりょくで');
     assert.equal(await panel(page).locator('.news-selection-role').innerText(),'修饰「接近する」，说明台风以什么状态接近。');
     assert.equal(await panel(page).locator('.news-selection-meaning').innerText(),'本句中：以强劲的势力');
-    // Related items first, even when one arrives after unrelated ones.
-    assert.deepEqual(await forms(page),['〜で','い形容词＋名词','〜は','〜おそれがある']);
+    assert.deepEqual(await forms(page),['〜で']);
     assert.deepEqual(analyses,[body(S1_WORDS),body(S1_WORDS,2,4)]);
   },{hub:[analyzeStep(S1_WHOLE),analyzeStep(S1_PART)],select:'Auto'}));
 
@@ -1289,17 +1304,15 @@ for(const device of NEWS_DEVICES) {
     await pressSentence(page,A);
     await analysisDone(page);
     const items=panel(page).locator('.news-grammar-item');
-    const row=items.nth(2).locator('.news-grammar-row');
+    const row=items.nth(0).locator('.news-grammar-row');
     assert.equal(await row.getAttribute('aria-expanded'),'false');
     await row.click();
     assert.equal(await row.getAttribute('aria-expanded'),'true');
-    assert.deepEqual(await items.nth(2).locator('.news-grammar-detail p').allInnerTexts(),
+    assert.deepEqual(await items.nth(0).locator('.news-grammar-detail p').allInnerTexts(),
       ['接续：动词辞书形＋おそれがある','本句用法：表示台风有接近岛屿的可能','易混淆：〜かもしれない 不限于坏事']);
-    await items.nth(0).locator('.news-grammar-row').click();
-    assert.deepEqual(await items.nth(0).locator('.news-grammar-detail p').allInnerTexts(),['接续：接续说明','本句用法：用法说明']);
     await row.click();
-    assert.equal(await items.nth(2).locator('.news-grammar-detail').isHidden(),true);
-    assert.equal(await items.nth(2).locator('.news-grammar-card').count(),0);
+    assert.equal(await items.nth(0).locator('.news-grammar-detail').isHidden(),true);
+    assert.equal(await items.nth(0).locator('.news-grammar-card').count(),0);
   },{hub:[analyzeStep(S1_WHOLE)],select:'Auto'}));
 
   test(`follow-up keeps context within sentence and sends history on ${device}`,()=>withUserscript(device,async(page,{site,tmp})=>{

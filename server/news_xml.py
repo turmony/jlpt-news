@@ -8,13 +8,15 @@ import re
 from server.news_errors import NewsError
 
 _FENCE = re.compile(r'```[A-Za-z]*')
-_WRAPPERS = re.compile(r'</?(?:analysis|grammar)\s*>')
+_WRAPPERS = re.compile(r'</?(?:analysis|particles|voices|grammar)\s*>')
 _SECTIONS = [
     ('selection', re.compile(r'<selection\s*>(.*?)</selection\s*>', re.S)),
     ('translation', re.compile(r'<translation\s*>(.*?)</translation\s*>', re.S)),
+    ('particle', re.compile(r'<particle\s*>(.*?)</particle\s*>', re.S)),
+    ('voice', re.compile(r'<voice\s*>(.*?)</voice\s*>', re.S)),
     ('item', re.compile(r'<item(\s[^>]*)?>(.*?)</item\s*>', re.S)),
 ]
-_OPENERS = re.compile(r'<(?:selection|translation|item)(?:\s[^>]*)?>')
+_OPENERS = re.compile(r'<(?:selection|translation|particle|voice|item)(?:\s[^>]*)?>')
 _RELATED = re.compile(r'''\brelated\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''', re.I)
 _LEVELS = {'N1', 'N2', 'N3', 'N4', 'N5'}
 _ENTITIES = (('&lt;', '<'), ('&gt;', '>'), ('&quot;', '"'), ('&apos;', "'"), ('&amp;', '&'))
@@ -79,6 +81,25 @@ class AnalysisParser:
                                              'meaning': _field(body, 'meaning')}))
             elif kind == 'translation':
                 events.append(('translation', {'text': _unescape(m.group(1).strip())}))
+            elif kind == 'particle':
+                body = m.group(1)
+                item = {
+                    'phrase': _field(body, 'phrase'),
+                    'mark': _field(body, 'mark'),
+                    'role': _field(body, 'role'),
+                    'usage': _field(body, 'usage'),
+                }
+                if any(item.values()):
+                    events.append(('particle', item))
+            elif kind == 'voice':
+                body = m.group(1)
+                item = {
+                    'phrase': _field(body, 'phrase'),
+                    'category': _field(body, 'category'),
+                    'usage': _field(body, 'usage'),
+                }
+                if any(item.values()):
+                    events.append(('voice', item))
             else:
                 body = m.group(2)
                 level = _field(body, 'level').upper()

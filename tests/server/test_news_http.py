@@ -27,7 +27,10 @@ ORIGIN = 'http://test.local'
 KEY = 'sk-news-secret-999'
 PASSWORD_HASH = Auth.hash_password('secret')
 ANALYSIS = ['<analysis><selection><reading>どうが</reading><role>主语</role>',
-            '<meaning>视频</meaning></selection><transla', 'tion>视频之前的正文。</translation><grammar>',
+            '<meaning>视频</meaning></selection><transla', 'tion>视频之前的正文。</translation>',
+            '<particles><particle><phrase>動画の</phrase><mark>の</mark><role>定语修饰</role><usage>连接「前」</usage></particle></particles>',
+            '<voices><voice><phrase>公開された</phrase><category>N4 1-24-3 事物客观被动</category><usage>以视频为主语陈述客观发布事实</usage></voice></voices>',
+            '<grammar>',
             '<item related="true"><form>〜おそれがある</form><level>N2</level><brief>可能</brief>',
             '<connection>名词+の</connection><usage>表示担心</usage></item>',
             '<item related="false"><form>〜ている</form><level>N5</level><brief>持续</brief>',
@@ -383,14 +386,16 @@ class AnalyzeTests(NewsHTTPBase):
         # select 動画 (characters 0..1 with fake tokens)
         events = self.sse('/api/news/analyze', self.analyze_body(0, 1))
         names = [e for e, _ in events]
-        self.assertEqual([n for n in names if n != 'progress'], ['selection', 'translation', 'grammar', 'grammar', 'done'])
-        ev = dict((n, d) for n, d in events if n in ('selection', 'translation', 'done'))
+        self.assertEqual([n for n in names if n != 'progress'], ['selection', 'translation', 'particle', 'voice', 'grammar', 'done'])
+        ev = dict((n, d) for n, d in events if n in ('selection', 'translation', 'particle', 'voice', 'done'))
         self.assertEqual(ev['selection']['meaning'], '视频')
         self.assertEqual(ev['translation']['text'], '视频之前的正文。')
+        self.assertEqual(ev['particle']['mark'], 'の')
+        self.assertEqual(ev['voice']['category'], 'N4 1-24-3 事物客观被动')
         grammar = [d for n, d in events if n == 'grammar']
+        self.assertEqual(len(grammar), 1)
         self.assertEqual(grammar[0]['form'], '〜おそれがある')
         self.assertTrue(grammar[0]['related'])
-        self.assertFalse(grammar[1]['related'])
         self.assertEqual(ev['done']['analysis_text'], ''.join(ANALYSIS))
         req = self.fake.requests[0]
         self.assertEqual(req['reasoning_effort'], 'low')

@@ -195,6 +195,48 @@ function scriptBug(error, path) {
   return clientInfo(`脚本出错：${error?.message || error}`, path);
 }
 
+function particleItem(data) {
+  const item = node('li', 'news-particle-item');
+  const head = node('div', 'news-particle-head');
+  const phraseEl = node('span', 'news-particle-phrase');
+  phraseEl.lang = 'ja';
+  const phrase = data.phrase || '';
+  const mark = data.mark || '';
+  if (phrase && mark) {
+    const idx = phrase.lastIndexOf(mark);
+    if (idx >= 0) {
+      if (idx > 0) phraseEl.append(phrase.slice(0, idx));
+      phraseEl.append(node('mark', 'news-particle-mark', mark));
+      if (idx + mark.length < phrase.length) phraseEl.append(phrase.slice(idx + mark.length));
+    } else {
+      phraseEl.append(phrase, ' ', node('mark', 'news-particle-mark', mark));
+    }
+  } else if (mark) {
+    phraseEl.append(node('mark', 'news-particle-mark', mark));
+  } else {
+    phraseEl.textContent = phrase;
+  }
+  head.append(phraseEl);
+  if (data.role) head.append(node('span', 'news-particle-role', data.role));
+  item.append(head);
+  if (data.usage) item.append(node('p', 'news-particle-usage', data.usage));
+  return item;
+}
+
+function voiceItem(data) {
+  const item = node('li', 'news-voice-item');
+  const head = node('div', 'news-voice-head');
+  if (data.phrase) {
+    const phraseEl = node('span', 'news-voice-phrase', data.phrase);
+    phraseEl.lang = 'ja';
+    head.append(phraseEl);
+  }
+  if (data.category) head.append(node('span', 'news-voice-cat', data.category));
+  item.append(head);
+  if (data.usage) item.append(node('p', 'news-voice-usage', data.usage));
+  return item;
+}
+
 export function mountPanel(layer, marker) {
   // ---- Skeleton ----
   const root = node('div', 'news-panel');
@@ -490,6 +532,14 @@ export function mountPanel(layer, marker) {
     if (selection) selection.hidden = true;
     const translation = section('news-panel-translation', '译文');
     translation.hidden = true;
+    const particles = section('news-panel-particles', '助词');
+    particles.hidden = true;
+    const particleList = node('ul', 'news-particles');
+    particles.append(particleList);
+    const voices = section('news-panel-voices', '语态');
+    voices.hidden = true;
+    const voiceList = node('ul', 'news-voices');
+    voices.append(voiceList);
     const grammar = section('news-panel-grammar', '语法');
     grammar.hidden = true;
     const list = node('ul', 'news-grammar');
@@ -499,7 +549,7 @@ export function mountPanel(layer, marker) {
     const status = node('div', 'news-panel-status');
     const progress = progressLine('正在发送…');
     status.append(progress);
-    body.replaceChildren(...[originalBlock(sentence, start, end), selection, translation, grammar, extra, status, chat].filter(Boolean));
+    body.replaceChildren(...[originalBlock(sentence, start, end), selection, translation, particles, voices, grammar, extra, status, chat].filter(Boolean));
 
     const handlers = {
       progress(data) { progress.textContent = data.text; },
@@ -518,11 +568,25 @@ export function mountPanel(layer, marker) {
         translation.append(node('p', 'news-translation', data.text || ''));
         translation.hidden = false;
       },
+      particle(data) {
+        particleList.append(particleItem(data));
+        particles.hidden = false;
+      },
+      voice(data) {
+        voiceList.append(voiceItem(data));
+        voices.hidden = false;
+      },
       grammar(data) {
-        const item = grammarItem(data, run, kanzenMap);
-        // Related items lead, in their own arrival order.
-        const firstOther = data.related ? list.querySelector('.news-grammar-item[data-related="false"]') : null;
-        list.insertBefore(item, firstOther);
+        // Keep at most 1 core grammar item (prefer a related item if one arrives).
+        if (list.children.length >= 1) {
+          const existing = list.children[0];
+          if (!data.related || existing?.dataset?.related === 'true') return;
+          kanzenMap.clear();
+          list.replaceChildren(grammarItem(data, run, kanzenMap));
+          grammar.hidden = false;
+          return;
+        }
+        list.append(grammarItem(data, run, kanzenMap));
         grammar.hidden = false;
       },
       extra(data) {

@@ -159,6 +159,59 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertEqual([e[0] for e in ev], ['grammar', 'extra'])
         self.assertEqual(ev[1][1]['text'], '<items>x</items>')
 
+    def test_particles_and_voices_stream_cleanly_without_extra(self):
+        text = '''<analysis>
+  <translation>明年在东京举办会议。</translation>
+  <particles>
+    <particle>
+      <phrase>東京で</phrase>
+      <mark>で</mark>
+      <role>事件场所</role>
+      <usage>修饰「開かれる」，表示会议举办的地点。</usage>
+    </particle>
+    <particle>
+      <phrase>にわに</phrase>
+      <mark>に</mark>
+      <role>存在场所</role>
+      <usage>修饰「咲く」，表示状态呈现的地点。</usage>
+    </particle>
+  </particles>
+  <voices>
+    <voice>
+      <phrase>開かれる</phrase>
+      <category>N4 1-24-3 事物客观被动·举办召开</category>
+      <usage>以无生物「会議」作主语客观陈述举办事实。</usage>
+    </voice>
+  </voices>
+  <grammar>
+    <item related="false">
+      <form>〜にあたり</form>
+      <level>N2</level>
+      <brief>在……之际</brief>
+      <connection>名+にあたり</connection>
+      <usage>在举办之际</usage>
+    </item>
+  </grammar>
+</analysis>'''
+        for step in (None, 5, 11):
+            ev = parse_all(text, step)
+            self.assertEqual([e[0] for e in ev], ['translation', 'particle', 'particle', 'voice', 'grammar'], step)
+            self.assertEqual(ev[1][1], {
+                'phrase': '東京で', 'mark': 'で', 'role': '事件场所',
+                'usage': '修饰「開かれる」，表示会议举办的地点。',
+            })
+            self.assertEqual(ev[3][1], {
+                'phrase': '開かれる',
+                'category': 'N4 1-24-3 事物客观被动·举办召开',
+                'usage': '以无生物「会議」作主语客观陈述举办事实。',
+            })
+
+    def test_empty_particle_and_voice_blocks_produce_no_events(self):
+        ev = parse_all('<analysis><translation>译文</translation><particles></particles><voices></voices></analysis>')
+        self.assertEqual(ev, [('translation', {'text': '译文'})])
+        ev2 = parse_all('<analysis><particles><particle></particle></particles><voices><voice></voice></voices><translation>译文</translation></analysis>')
+        self.assertEqual(ev2, [('translation', {'text': '译文'})])
+
 
 class ParseGlossTests(unittest.TestCase):
     def test_plain(self):
@@ -183,6 +236,14 @@ class PromptTests(unittest.TestCase):
     def test_templates_contain_no_sample_sentence(self):
         self.assertNotIn('台風', ANALYSIS_TEMPLATE)
         self.assertIn('<selection>', ANALYSIS_TEMPLATE)
+        self.assertIn('<particles>', ANALYSIS_TEMPLATE)
+        self.assertIn('<voices>', ANALYSIS_TEMPLATE)
+        self.assertIn('N4 1-24-1', ANALYSIS_TEMPLATE)
+        self.assertIn('N4 1-24-2', ANALYSIS_TEMPLATE)
+        self.assertIn('N4 1-24-3', ANALYSIS_TEMPLATE)
+        self.assertIn('N4 1-25-1', ANALYSIS_TEMPLATE)
+        self.assertIn('N4 1-25-2', ANALYSIS_TEMPLATE)
+        self.assertIn('最多只输出 1 个', ANALYSIS_TEMPLATE)
         self.assertIn('<meaning>', GLOSS_TEMPLATE)
         self.assertIn('没有选中部分时不输出 `<selection>`', ANALYSIS_TEMPLATE)
         self.assertIn('标签之外不写任何内容', ANALYSIS_TEMPLATE)

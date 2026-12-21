@@ -463,7 +463,7 @@ test('smart auto-scroll follows streaming at bottom and pauses when user scrolls
   assert.equal(body.scrollTop, 1100, 'resumes auto-scroll once user returns near bottom');
 });
 
-test('Kanzen-matched grammar shows compact book view and syncs forget/undo while unmatched grammar stays unchanged', async () => {
+test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, and syncs forget/undo', async () => {
   const analyzeStream = makeSSEStream();
   const grammarCalls = [];
   globalThis.fetch = async (url, init) => {
@@ -494,6 +494,16 @@ test('Kanzen-matched grammar shows compact book view and syncs forget/undo while
   };
 
   selectSentence();
+  // Send an unrelated item first, then a related Kanzen item -> cap at 1 and prefer the related item.
+  analyzeStream.push('grammar', {
+    form: '〜おそれがある',
+    level: 'N3',
+    brief: '有…的可能',
+    connection: '动辞书形+おそれがある',
+    usage: '本句可能发生坏事',
+    confusable: '〜かもしれない',
+    related: false,
+  }, 1);
   analyzeStream.push('grammar', {
     form: '〜にあたり',
     level: 'N2',
@@ -511,22 +521,13 @@ test('Kanzen-matched grammar shows compact book view and syncs forget/undo while
       forget_count: null,
       sync_configured: true,
     },
-  }, 1);
-  analyzeStream.push('grammar', {
-    form: '〜おそれがある',
-    level: 'N3',
-    brief: '有…的可能',
-    connection: '动辞书形+おそれがある',
-    usage: '本句可能发生坏事',
-    confusable: '〜かもしれない',
-    related: false,
   }, 2);
   analyzeStream.push('done', {analysis_text: '<analysis/>'}, 3);
   analyzeStream.close();
   await tick(40);
 
   const items = layer.findAll(n => n.classList.contains('news-grammar-item'));
-  assert.equal(items.length, 2);
+  assert.equal(items.length, 1);
 
   // Matched Kanzen item: shows book caption, compact 接续 + 本句用法, and hydrated 忘了 2 button.
   const hitDetailPs = items[0].find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P');
@@ -539,12 +540,6 @@ test('Kanzen-matched grammar shows compact book view and syncs forget/undo while
   assert.ok(forgetBtn, 'forget button shown on matched Kanzen grammar');
   assert.equal(forgetBtn.textContent, '忘了 2');
 
-  // Unmatched grammar item: zero forget buttons, keeps original 易混淆.
-  assert.equal(items[1].find(n => n.classList.contains('news-grammar-forget')), null);
-  const missDetailPs = items[1].find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P');
-  assert.equal(missDetailPs.length, 3);
-  assert.match(missDetailPs[2].textContent, /^易混淆：/);
-
   // Click 忘了 -> updates to 已忘 ✕3 + 撤销, then click 撤销 -> restores 忘了 2.
   forgetBtn.click();
   await tick(40);
@@ -556,4 +551,62 @@ test('Kanzen-matched grammar shows compact book view and syncs forget/undo while
   await tick(40);
   assert.equal(items[0].find(n => n.classList.contains('news-grammar-forget')).textContent, '忘了 2');
   assert.deepEqual(grammarCalls.map(c => c[0]), ['/api/news/grammar/states', '/api/news/grammar/forget', '/api/news/grammar/undo']);
+});
+
+test('particles and voices render directly expanded in order 原文 → 译文 → 助词 → 语态 → 语法 and highlight trailing particle', async () => {
+  const s1 = makeSSEStream();
+  const s2 = makeSSEStream();
+  let call = 0;
+  globalThis.fetch = async () => (++call === 1 ? s1.response('a1') : s2.response('a2'));
+
+  selectSentence();
+  s1.push('translation', {text: '院子里开着花，并举办了活动。'}, 1);
+  s1.push('particle', {phrase: 'にわに', mark: 'に', role: '存在场所', usage: '修饰「咲いている」，表示状态呈现的地点'}, 2);
+  s1.push('particle', {phrase: '東京で', mark: 'で', role: '事件场所', usage: '修饰「開かれた」，表示活动举办的地点'}, 3);
+  s1.push('voice', {phrase: '開かれた', category: 'N4 1-24-3 事物客观被动·举办召开', usage: '以无生物「イベント」为主语陈述客观事实'}, 4);
+  s1.push('grammar', {form: '〜おそれがある', level: 'N3', brief: '有…的可能', connection: '动辞书形+おそれがある', usage: '可能发生坏事', confusable: '〜かもしれない', related: false}, 5);
+  s1.push('done', {analysis_text: '<analysis/>'}, 6);
+  s1.close();
+  await tick(40);
+
+  const body = layer.find(n => n.classList.contains('news-panel-body'));
+  const visibleSections = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
+  assert.deepEqual(
+    visibleSections.map(s => s.find(n => n.tagName === 'H3')?.textContent),
+    ['原文', '译文', '助词', '语态', '语法'],
+  );
+
+  // `にわに` highlights ONLY the trailing `に` particle, not the leading `に` inside `にわ`.
+  const pItems = layer.findAll(n => n.classList.contains('news-particle-item'));
+  assert.equal(pItems.length, 2);
+  const firstPhrase = pItems[0].find(n => n.classList.contains('news-particle-phrase'));
+  assert.equal(firstPhrase.children[0], 'にわ');
+  assert.equal(firstPhrase.children[1].tagName, 'MARK');
+  assert.equal(firstPhrase.children[1].textContent, 'に');
+  assert.equal(pItems[0].find(n => n.classList.contains('news-particle-role')).textContent, '存在场所');
+  assert.match(pItems[0].find(n => n.classList.contains('news-particle-usage')).textContent, /咲いている/);
+
+  const vItems = layer.findAll(n => n.classList.contains('news-voice-item'));
+  assert.equal(vItems.length, 1);
+  assert.equal(vItems[0].find(n => n.classList.contains('news-voice-phrase')).textContent, '開かれた');
+  assert.equal(vItems[0].find(n => n.classList.contains('news-voice-cat')).textContent, 'N4 1-24-3 事物客观被动·举办召开');
+  assert.match(vItems[0].find(n => n.classList.contains('news-voice-usage')).textContent, /无生物/);
+
+  // Unmatched grammar keeps its confusable detail and zero forget button.
+  const gItem = layer.find(n => n.classList.contains('news-grammar-item'));
+  assert.equal(gItem.find(n => n.classList.contains('news-grammar-forget')), null);
+  assert.equal(gItem.find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P').length, 3);
+
+  // When a sentence has no voices or grammar, those sections stay hidden.
+  panelApi.close();
+  selectSentence();
+  s2.push('translation', {text: '单纯译文。'}, 1);
+  s2.push('done', {analysis_text: '<analysis/>'}, 2);
+  s2.close();
+  await tick(40);
+  const visible2 = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
+  assert.deepEqual(
+    visible2.map(s => s.find(n => n.tagName === 'H3')?.textContent),
+    ['原文', '译文'],
+  );
 });

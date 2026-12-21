@@ -755,6 +755,69 @@
 .news-selection-text { font-size: 17px; font-weight: 600; }
 .news-selection-reading { color: var(--accent-ink); }
 .news-selection-meaning { margin-top: 2px; }
+/* Particle breakdown & voice (passive / causative / causative-passive) sections. */
+.news-particles, .news-voices {
+  list-style: none;
+  margin: 6px 0 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+.news-particle-item, .news-voice-item {
+  padding: 8px 11px;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--tint);
+}
+.news-particle-head, .news-voice-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  line-height: 1.45;
+}
+.news-particle-phrase, .news-voice-phrase {
+  font-size: 16px;
+  font-weight: 600;
+  color: var(--text);
+}
+.news-particle-mark {
+  padding: 0 4px;
+  margin: 0 1px;
+  border-radius: 5px;
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+  font-weight: 700;
+}
+.news-particle-role {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: var(--surface-solid);
+  border: 1px solid var(--line-strong);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.news-voice-cat {
+  flex: 0 0 auto;
+  padding: 1px 8px;
+  border-radius: 999px;
+  background: color-mix(in srgb, var(--warn) 16%, transparent);
+  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
+  color: var(--text);
+  font-size: 12px;
+  font-weight: 600;
+  line-height: 1.4;
+}
+.news-particle-usage, .news-voice-usage {
+  margin-top: 3px !important;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--muted);
+}
 .news-grammar { list-style: none; margin: 0; padding: 0; }
 .news-grammar-line { display: flex; align-items: center; gap: 10px; }
 .news-grammar-row {
