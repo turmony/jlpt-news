@@ -11,6 +11,7 @@ from pathlib import Path
 
 GLOSS_TTL = 7 * 86400
 ANALYSIS_TTL = 7 * 86400
+BLOCKED_MODEL_TTL = 7 * 86400
 ANALYSIS_MAX_ENTRIES = 5000
 
 ID_RE = re.compile(r'[0-9a-f]{8,64}')   # names of the article folders older versions kept
@@ -33,6 +34,9 @@ class NewsStore:
             db.execute('CREATE TABLE IF NOT EXISTS analysis_cache ('
                        'cache_key TEXT PRIMARY KEY, analysis_text TEXT NOT NULL, ts REAL NOT NULL)')
             db.execute('CREATE INDEX IF NOT EXISTS idx_analysis_cache_ts ON analysis_cache (ts)')
+            db.execute('CREATE TABLE IF NOT EXISTS blocked_models ('
+                       'provider TEXT NOT NULL, model TEXT NOT NULL, reason TEXT NOT NULL, '
+                       'ts REAL NOT NULL, PRIMARY KEY (provider, model))')
 
     # --- helpers -------------------------------------------------------
     @contextlib.contextmanager
@@ -128,6 +132,32 @@ class NewsStore:
                         (overflow,),
                     )
 
+    # --- blocked models ------------------------------------------------
+    def blocked_models_get(self, provider):
+        cutoff = self.now() - BLOCKED_MODEL_TTL
+        with self._db() as db:
+            rows = db.execute(
+                'SELECT model FROM blocked_models WHERE provider=? AND ts >= ?',
+                (provider, cutoff),
+            ).fetchall()
+        return {row[0] for row in rows}
+
+    def blocked_model_put(self, provider, model, reason=''):
+        if not provider or not model:
+            return
+        with self._db() as db:
+            db.execute(
+                'INSERT OR REPLACE INTO blocked_models (provider, model, reason, ts) VALUES (?, ?, ?, ?)',
+                (provider, model, str(reason or ''), self.now()),
+            )
+
+    def blocked_models_clear(self, provider=None):
+        with self._db() as db:
+            if provider is None:
+                db.execute('DELETE FROM blocked_models')
+            else:
+                db.execute('DELETE FROM blocked_models WHERE provider=?', (provider,))
+
     # --- settings ------------------------------------------------------
     def settings(self):
         with self._lock:
@@ -175,3 +205,4 @@ class NewsStore:
             with self._db() as db:
                 db.execute('DELETE FROM glossary WHERE ts < ?', (now - GLOSS_TTL,))
                 db.execute('DELETE FROM analysis_cache WHERE ts < ?', (now - ANALYSIS_TTL,))
+                db.execute('DELETE FROM blocked_models WHERE ts < ?', (now - BLOCKED_MODEL_TTL,))

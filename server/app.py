@@ -227,10 +227,13 @@ def create_server(app, address):
                         return self.reply(503, {'error': '主脚本未构建'})
                     return self.reply(200, code, 'text/javascript; charset=utf-8')
                 if path == '/models' and not post:
-                    values = parse_qs(query).get('provider')
+                    params = parse_qs(query)
+                    values = params.get('provider')
                     if values is not None and len(values) != 1:
                         raise news.client_error('模型来源无效')
-                    return self.reply(200, svc.models(values[0] if values else None))
+                    refresh_vals = params.get('refresh')
+                    refresh = bool(refresh_vals and refresh_vals[-1].strip().lower() in ('1', 'true', 'yes'))
+                    return self.reply(200, svc.models(values[0] if values else None, refresh=refresh))
                 if path == '/settings' and post:
                     data = body()
                     return self.reply(200, svc.save_settings(data.get('provider'), data.get('model'), data.get('effort')))

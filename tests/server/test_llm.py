@@ -386,9 +386,31 @@ class ModelsTests(HubTestCase):
             {'id': 'global:hy-image-3.5', 'name': 'HY-Image-3.5', 'tags': ['text-to-image', 'image-to-image']},
             {'id': 'global:kling-video-v3', 'name': 'Kling-Video-V3', 'tags': ['text-to-video', 'image-to-video']},
             {'id': 'nes-embed', 'name': 'Embed'},
+            {'id': 'global:quick-answer', 'name': 'quick-answer', 'credits': 'x0.00'},
+            {'id': 'global:gpt-6-luna', 'name': 'GPT-6-Luna', 'paywall': True},
+            {'id': 'global:gemini-4-hydrogen', 'name': 'Gemini-4-Hydrogen', 'access_mode': 'paywall'},
+            {'id': 'global:grok-4.7', 'name': 'Grok-4.7', 'pro_only': True},
+            {'id': 'global:gpt-6-sol', 'name': 'GPT-6-Sol', 'tier_blocked': True},
+            {'id': 'global:gpt-6-astra', 'name': 'GPT-6-Astra', 'available': False},
+            {'id': 'global:tagged-pro', 'name': 'Tagged', 'tags': ['pro-only']},
         ]
         _fake, hub = self.hub([], models)
         self.assertEqual([m['id'] for m in hub.models()], ['global:default-model'])
+
+    def test_allowed_and_blocked_model_filters_and_invalidate(self):
+        models = [
+            {'id': 'global:hy4flash-free', 'name': 'Hy4 flash', 'credits': 'x0.00'},
+            {'id': 'global:deepseek-v4.1-flash', 'name': 'DeepSeek', 'credits': 'x0.00'},
+            {'id': 'global:gpt-6-luna', 'name': 'GPT-6-Luna', 'credits': 'x0.07'},
+        ]
+        fake, hub = self.hub([], models, blocked_models=['gpt-6-luna'])
+        self.assertEqual([m['id'] for m in hub.models()], ['global:hy4flash-free', 'global:deepseek-v4.1-flash'])
+        fake.models = [{'id': 'global:hy4flash-free', 'name': 'Hy4 flash'}]
+        hub.invalidate_models()
+        self.assertEqual([m['id'] for m in hub.models()], ['global:hy4flash-free'])
+
+        _fake2, hub2 = self.hub([], models, allowed_models=['deepseek-v4.1-flash'])
+        self.assertEqual([m['id'] for m in hub2.models()], ['global:deepseek-v4.1-flash'])
 
     def test_11158_tier_blocked_is_non_retryable_model_error(self):
         msg = '{"error":{"code":"no_healthy_account","message":"{\\"code\\":11158,\\"msg\\":\\"model [gpt-6-luna] is not allowed for user type [personal_free_user]\\"}"}}'
@@ -396,6 +418,13 @@ class ModelsTests(HubTestCase):
         with self.assertRaises(NewsError) as ctx:
             list(hub.stream('global:gpt-6-luna', MSG, None))
         self.assertErr(ctx, 'model', '当前账号类型暂不支持该模型，请换选其他模型', retryable=False)
+
+    def test_11102_service_not_found_is_non_retryable_unavailable(self):
+        msg = '{"error":{"message":"{\\"code\\":11102,\\"msg\\":\\"model [quick-answer] service info not found\\"}"}}'
+        _fake, hub = self.hub([('status', 404, msg)])
+        with self.assertRaises(NewsError) as ctx:
+            list(hub.stream('global:quick-answer', MSG, None))
+        self.assertErr(ctx, 'model', '当前模型不可用，请重新选择', retryable=False)
 
     def test_models_401_is_gateway(self):
         fake = FakeHub([])

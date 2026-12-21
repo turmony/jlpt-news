@@ -285,6 +285,38 @@ class CodeBuddyProviderTests(NewsHTTPBase):
         self.json('/api/news/gloss', {'lemma': '山', 'reading': 'やま', 'pos': '名詞'})
         self.assertEqual(self.cb_fake.requests[-1]['reasoning_effort'], 'high')
 
+    def test_11158_tier_blocked_auto_hides_model_until_refresh(self):
+        err_11158 = (
+            '{"error":{"code":"no_healthy_account","message":'
+            '"{\\"code\\":11158,\\"msg\\":\\"model [gpt-6-luna] is not allowed for user type [personal_free_user]\\"}"}}'
+        )
+        cb_models = [
+            {'id': 'global:hy4flash-free', 'name': 'Hy4 flash', 'credits': 'x0.00'},
+            {'id': 'global:gpt-6-luna', 'name': 'GPT-6-Luna', 'credits': 'x0.07'},
+        ]
+        self._wire_codebuddy(
+            cb_script=[('status', 503, err_11158), ('chunks', ['<meaning>OK</meaning>'], 0)],
+            cb_models=cb_models,
+        )
+        self.login()
+        self.assertEqual(
+            [m['id'] for m in self.json('/api/news/models')['models']],
+            ['global:hy4flash-free', 'global:gpt-6-luna'],
+        )
+        self.json('/api/news/settings', {'model': 'global:gpt-6-luna'})
+        err = self.json('/api/news/gloss', {'lemma': '山', 'reading': 'やま', 'pos': '名詞'}, status=502)['error']
+        self.assertEqual((err['stage'], err['reason'], err['retryable']),
+                         ('model', '当前账号类型暂不支持该模型，请换选其他模型', False))
+        # Model is now hidden from /api/news/models and cannot be re-selected until refreshed.
+        self.assertEqual([m['id'] for m in self.json('/api/news/models')['models']], ['global:hy4flash-free'])
+        self.assertEqual(self.json('/api/news/settings', {'model': 'global:gpt-6-luna'}, status=502)['error']['reason'],
+                         '当前模型不可用，请重新选择')
+        # Explicit ?refresh=1 clears cached runtime blocks and re-fetches from gateway.
+        self.assertEqual(
+            [m['id'] for m in self.json('/api/news/models?refresh=1')['models']],
+            ['global:hy4flash-free', 'global:gpt-6-luna'],
+        )
+
     def test_gloss_cached_second_call_hits_no_hub(self):
         self.use(script=[('chunks', ['<gloss><meaning>', '书；书本</meaning></gloss>'], 0)])
         self.login()

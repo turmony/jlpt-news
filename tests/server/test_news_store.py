@@ -5,7 +5,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-from server.news_store import ANALYSIS_MAX_ENTRIES, ANALYSIS_TTL, GLOSS_TTL, NewsStore
+from server.news_store import ANALYSIS_MAX_ENTRIES, ANALYSIS_TTL, BLOCKED_MODEL_TTL, GLOSS_TTL, NewsStore
 
 
 class Clock:
@@ -106,6 +106,22 @@ class StoreTests(unittest.TestCase):
             self.store.settings(),
             {'provider': 'codebuddy', 'models': {}, 'efforts': {}, 'model': 'DeepSeek-Flash'},
         )
+
+    def test_blocked_models_persist_expire_and_clear(self):
+        self.assertEqual(BLOCKED_MODEL_TTL, 7 * 86400)
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), set())
+        self.store.blocked_model_put('codebuddy', 'global:gpt-6-luna', 'tier blocked')
+        self.store.blocked_model_put('other', 'm1', 'unavailable')
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), {'global:gpt-6-luna'})
+        self.clock.t += BLOCKED_MODEL_TTL - 1
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), {'global:gpt-6-luna'})
+        self.clock.t += 2
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), set())
+        self.store.blocked_model_put('codebuddy', 'global:gemini-4-hydrogen', 'tier blocked')
+        self.store.cleanup()
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), {'global:gemini-4-hydrogen'})
+        self.store.blocked_models_clear('codebuddy')
+        self.assertEqual(self.store.blocked_models_get('codebuddy'), set())
 
     def test_concurrent_access_is_safe(self):
         errors = []

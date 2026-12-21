@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from .llm import Hub, R_UNAVAILABLE
+from .llm import Hub, R_TIER_BLOCKED, R_UNAVAILABLE
 from .news_errors import NewsError
 from .news_grammar import GrammarBridge
 from .news_jobs import ClientGone, JobBoard
@@ -254,7 +254,13 @@ class NewsService:
             for pid, _label, gw_name in PROVIDERS:
                 entry = candidates.get(pid)
                 if _provider_entry(entry):
-                    self._hubs[pid] = Hub(entry['base_url'], entry.get('api_key') or '', label=gw_name)
+                    self._hubs[pid] = Hub(
+                        entry['base_url'],
+                        entry.get('api_key') or '',
+                        label=gw_name,
+                        allowed_models=entry.get('allowed_models'),
+                        blocked_models=entry.get('blocked_models'),
+                    )
         self.hub = self._hubs.get(DEFAULT_PROVIDER)
         self.slots = threading.BoundedSemaphore(MODEL_SLOTS)
         self.jobs = JobBoard()
@@ -363,11 +369,24 @@ class NewsService:
             for pid, label, _gw in PROVIDERS
         ]
 
-    def models(self, provider=None):
+    def _available_models(self, pid, hub=None, refresh=False):
+        hub = hub or self._hub(pid)
+        if refresh:
+            self.store.blocked_models_clear(pid)
+            invalidate = getattr(hub, 'invalidate_models', None)
+            if callable(invalidate):
+                invalidate()
+        items = hub.models()
+        blocked = self.store.blocked_models_get(pid)
+        if not blocked:
+            return items
+        return [m for m in items if m['id'] not in blocked]
+
+    def models(self, provider=None, refresh=False):
         with _located('模型列表'):
             settings = self.store.settings()
             pid = self._validate_provider(provider) if provider is not None else self._active_provider(settings)
-            items = self._hub(pid).models()
+            items = self._available_models(pid, refresh=refresh)
             selected = self._effective_selected(pid, settings, items)
             return {
                 'provider': pid,
@@ -390,7 +409,7 @@ class NewsService:
             if not isinstance(model, str) or not model.strip() or len(model) > 200:
                 raise client_error('模型名无效')
             with _located('保存模型'):
-                items = self._hub(pid).models()
+                items = self._available_models(pid)
                 if not self._find_model(items, model):
                     raise NewsError('model', R_UNAVAILABLE, retryable=False)
             models_map[pid] = model
@@ -399,7 +418,7 @@ class NewsService:
                 raise client_error('思考强度无效')
             with _located('保存思考强度'):
                 if items is None:
-                    items = self._hub(pid).models()
+                    items = self._available_models(pid)
                 target_model = model if model is not None else self._effective_selected(pid, {'models': models_map}, items)
                 if not target_model:
                     raise NewsError('model', R_NO_MODEL, retryable=False)
@@ -437,7 +456,7 @@ class NewsService:
         settings = self.store.settings()
         pid = self._active_provider(settings)
         hub = self._hub(pid)
-        items = hub.models()
+        items = self._available_models(pid, hub)
         model = self._effective_selected(pid, settings, items)
         if not model:
             raise NewsError('model', R_NO_MODEL, retryable=False)
@@ -491,7 +510,13 @@ class NewsService:
         finally:
             self.slots.release()
 
-    def _stream(self, hub, model, messages, effort, on_text, emit=None, on_usage=None):
+    def _record_unusable_model(self, provider, model, error):
+        if not provider or not model or not isinstance(error, NewsError):
+            return
+        if error.stage == 'model' and not error.retryable and error.reason == R_TIER_BLOCKED:
+            self.store.blocked_model_put(provider, model, error.reason)
+
+    def _stream(self, hub, model, messages, effort, on_text, emit=None, on_usage=None, provider=None):
         """Feed model text to on_text(chunk) -> bool (whether it emitted). Pings a quiet stream so
         a closed client is noticed, including while the model only thinks (the hub's '' heartbeats,
         which never reach on_text); closing the generator drops the upstream request."""
@@ -506,6 +531,9 @@ class NewsService:
                 elif emit and now - last >= PING_GAP:
                     emit(None)
                     last = now
+        except NewsError as error:
+            self._record_unusable_model(provider, model, error)
+            raise
         finally:
             gen.close()
 
@@ -528,7 +556,7 @@ class NewsService:
                 parts.append(chunk)
                 return False
             with self._slot():
-                self._stream(hub, model, gloss_messages(lemma, reading, pos), effort, on_text)
+                self._stream(hub, model, gloss_messages(lemma, reading, pos), effort, on_text, provider=provider)
             meaning = parse_gloss(''.join(parts))
             self.store.glossary_put(cache_key, lemma, pos, meaning)
             return {'meaning': meaning}
@@ -587,7 +615,7 @@ class NewsService:
                 entry[key] = val
             cleaned.append(entry)
         with _located('语境排序：%s' % surface.strip()):
-            _provider, hub, model, effort = self._model()
+            provider, hub, model, effort = self._model()
             parts = []
 
             def on_text(chunk):
@@ -595,7 +623,10 @@ class NewsService:
                 return False
 
             with self._slot():
-                self._stream(hub, model, vocab_rank_messages(sentence.strip(), surface.strip(), pos, cleaned), effort, on_text)
+                self._stream(
+                    hub, model, vocab_rank_messages(sentence.strip(), surface.strip(), pos, cleaned),
+                    effort, on_text, provider=provider,
+                )
             best_idx, ordered_indices = parse_vocab_rank(''.join(parts), len(cleaned))
             return {
                 'best_id': cleaned[best_idx - 1]['id'],
@@ -873,7 +904,7 @@ class NewsService:
                     self._progress(emit, 'model', '等待模型回应…')
                     self._stream(
                         hub, model, analysis_messages(paragraph, sentence, selection, context=context),
-                        effort, on_text, emit,
+                        effort, on_text, emit, provider=provider,
                     )
                 send(parser.close())
                 if not sections[0]:
@@ -943,7 +974,7 @@ class NewsService:
                         raise ClientGone()
                     self._stream(
                         hub, model, analysis_messages(paragraph, sentence, '', context=context),
-                        effort, on_text, check_emit, on_usage=on_usage,
+                        effort, on_text, check_emit, on_usage=on_usage, provider=provider,
                     )
                 record(parser.close())
                 if not sections[0]:
@@ -979,7 +1010,7 @@ class NewsService:
     def ask(self, paragraph, tokens, start, end, analysis_text, history, question, context='', emit=None):
         with _located('追问'):
             sentence, selection = self._sentence_texts(tokens, start, end)
-            _provider, hub, model, effort = self._model()
+            provider, hub, model, effort = self._model()
 
             def on_text(chunk):
                 emit('delta', {'text': chunk})
@@ -990,5 +1021,5 @@ class NewsService:
             )
             with self._slot(emit):
                 self._progress(emit, 'model', '等待模型回应…')
-                self._stream(hub, model, messages, effort, on_text, emit)
+                self._stream(hub, model, messages, effort, on_text, emit, provider=provider)
             emit('done', {})

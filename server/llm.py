@@ -28,7 +28,9 @@ R_NO_OUTPUT = '模型没有返回内容'
 R_CUT = 'CodeBuddy 网关 中途断开'
 
 _NON_CHAT_TAGS = {'text-to-image', 'image-to-image', 'text-to-video', 'image-to-video'}
+_PAYWALL_TAGS = {'pro-only', 'paywall'}
 _NON_CHAT_PREFIXES = ('nes-', 'completion-', 'codewise-')
+_NON_CHAT_IDS = {'quick-answer'}
 _TOGGLE_HY4_PREFIXES = ('hy4',)
 _AUTO_TOGGLE_IDS = {'default-model'}
 _FIXED_REASONING_IDS = {'max-model', 'kimi-k3'}
@@ -91,14 +93,38 @@ def _credit_tag(model):
 
 def _is_non_chat_model(model):
     mid = str(model.get('id') or '').strip().lower()
-    if mid.startswith(_NON_CHAT_PREFIXES):
+    bare = _bare_model_id(mid)
+    if mid.startswith(_NON_CHAT_PREFIXES) or bare.startswith(_NON_CHAT_PREFIXES) or bare in _NON_CHAT_IDS:
         return True
     tags = model.get('tags')
     if isinstance(tags, list):
         for tag in tags:
-            if isinstance(tag, str) and tag.strip().lower() in _NON_CHAT_TAGS:
+            if isinstance(tag, str) and tag.strip().lower() in (_NON_CHAT_TAGS | _PAYWALL_TAGS):
                 return True
     return False
+
+
+def _is_unavailable_model(model):
+    if model.get('enabled') is False or model.get('available') is False:
+        return True
+    if model.get('tier_blocked') is True or model.get('paywall') is True or model.get('pro_only') is True:
+        return True
+    if str(model.get('access_mode') or '').strip().lower() == 'paywall':
+        return True
+    return _is_non_chat_model(model)
+
+
+def _normalize_id_set(values):
+    if not isinstance(values, (list, tuple, set)):
+        return set()
+    return {str(v).strip().lower() for v in values if isinstance(v, str) and v.strip()}
+
+
+def _id_in_set(mid, id_set):
+    if not id_set:
+        return False
+    raw = str(mid or '').strip().lower()
+    return raw in id_set or _bare_model_id(raw) in id_set
 
 
 def _copy_model(item):
@@ -106,11 +132,17 @@ def _copy_model(item):
     return {**item, 'thinking': {'mode': t['mode'], 'options': list(t['options']), 'default': t['default']}}
 
 
-def _format_models(data, on_efforts=None):
+def _format_models(data, on_efforts=None, allowed_models=None, blocked_models=None):
+    allowed_set = _normalize_id_set(allowed_models)
+    blocked_set = _normalize_id_set(blocked_models)
     parsed = []
     name_counts = {}
     for m in data:
-        if not isinstance(m, dict) or not m.get('id') or m.get('enabled') is False or _is_non_chat_model(m):
+        if not isinstance(m, dict) or not m.get('id') or _is_unavailable_model(m):
+            continue
+        if allowed_set and not _id_in_set(m['id'], allowed_set):
+            continue
+        if blocked_set and _id_in_set(m['id'], blocked_set):
             continue
         base = m.get('name_local') or m.get('name') or m['id']
         tag = _credit_tag(m)
@@ -135,7 +167,8 @@ class _Deadline(Exception):
 
 class Hub:
     def __init__(self, base_url, api_key, first_timeout=30, total_timeout=120,
-                 clock=time.monotonic, label=DEFAULT_LABEL):
+                 clock=time.monotonic, label=DEFAULT_LABEL,
+                 allowed_models=None, blocked_models=None):
         parts = urlsplit(base_url)
         self._https = parts.scheme == 'https'
         self._host = parts.hostname or '127.0.0.1'
@@ -146,6 +179,8 @@ class Hub:
         self.first_timeout = first_timeout
         self.total_timeout = total_timeout
         self._clock = clock
+        self._allowed_models = _normalize_id_set(allowed_models)
+        self._blocked_models = _normalize_id_set(blocked_models)
         self._lock = threading.Lock()
         self._models = None
         self._models_at = 0.0
@@ -198,6 +233,8 @@ class Hub:
             raise NewsError('gateway', R_BAD_KEY)
         if '11158' in text or 'not allowed for user type' in text.lower():
             raise NewsError('model', R_TIER_BLOCKED, retryable=False)
+        if '11102' in text or 'service info not found' in text.lower():
+            raise NewsError('model', R_UNAVAILABLE, retryable=False)
         if status == 429 or '10605' in text:
             raise NewsError('model', R_QUEUE)
         if status in (400, 404) and 'model' in text.lower():
@@ -212,6 +249,8 @@ class Hub:
         raw = self._scrub(raw)
         if '11158' in raw or 'not allowed for user type' in raw.lower():
             raise NewsError('model', R_TIER_BLOCKED, retryable=False)
+        if '11102' in raw or 'service info not found' in raw.lower():
+            raise NewsError('model', R_UNAVAILABLE, retryable=False)
         if '10605' in raw:
             raise NewsError('model', R_QUEUE)
         if 'model' in raw.lower():
@@ -231,6 +270,10 @@ class Hub:
         raise NewsError('model', '模型返回 200：%s' % text[:200])
 
     # -- models ------------------------------------------------------------
+    def invalidate_models(self):
+        with self._lock:
+            self._models_at = 0.0
+
     def models(self):
         with self._lock:
             now = self._clock()
@@ -261,7 +304,11 @@ class Hub:
             conn.close()
         try:
             data = json.loads(body.decode('utf-8'))['data']
-            return _format_models(data, on_efforts)
+            return _format_models(
+                data, on_efforts,
+                allowed_models=self._allowed_models,
+                blocked_models=self._blocked_models,
+            )
         except (ValueError, KeyError, TypeError):
             raise NewsError('gateway', self._bad_models_msg())
 
