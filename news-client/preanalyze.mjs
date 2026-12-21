@@ -100,6 +100,31 @@ export function collectArticlePayload(marker) {
   };
 }
 
+// Returns `{paragraphs, paragraph_index}` matching `collectArticlePayload(marker)` byte-for-byte
+// so interactive /analyze and /ask requests share the exact same article context & cache key.
+export function articleContextFor(marker, sentence) {
+  if (!marker || !sentence || !Array.isArray(sentence.tokens) || !sentence.tokens.length) return null;
+  const sent = sentence.tokens.map(token => token.s || '').join('');
+  if (!sent) return null;
+  const rawPara = typeof sentence.paragraph === 'string' && sentence.paragraph ? sentence.paragraph : sent;
+  const para = paragraphFor(rawPara, sent);
+  const payload = collectArticlePayload(marker);
+  if (!payload.paragraphs.length) return null;
+  let paragraphIndex = -1;
+  for (const item of payload.items) {
+    if (item.s === sent && payload.paragraphs[item.p] === para) {
+      paragraphIndex = item.p;
+      break;
+    }
+  }
+  if (paragraphIndex < 0) paragraphIndex = payload.paragraphs.indexOf(para);
+  if (paragraphIndex < 0) return null;
+  return {
+    paragraphs: payload.paragraphs,
+    paragraph_index: paragraphIndex,
+  };
+}
+
 function payloadSignature(payload) {
   if (!payload || !payload.items.length) return '';
   return `${payload.paragraphs.length}:${payload.items.length}:${payload.items[0].s}:${payload.items[payload.items.length - 1].s}`;

@@ -276,6 +276,20 @@ class PromptTests(unittest.TestCase):
         self.assertNotIn('选中词', m2[-1]['content'])
         self.assertNotEqual(m[-1]['content'], m2[-1]['content'])
 
+    def test_analysis_and_ask_messages_carry_optional_article_context(self):
+        m_title = analysis_messages('見出し', '見出し', None, context='見出し\n本文の最初の段落。')
+        user = m_title[-1]['content']
+        self.assertIn('<context>\n見出し\n本文の最初の段落。\n</context>', user)
+        self.assertNotIn('所在段落：', user)
+        self.assertIn('原句：\n見出し', user)
+
+        m_body = analysis_messages('一文目。二文目。', '二文目。', None, context='見出し\n一文目。二文目。')
+        self.assertIn('所在段落：\n一文目。二文目。', m_body[-1]['content'])
+        self.assertIn('原句：\n二文目。', m_body[-1]['content'])
+
+        ask = ask_messages('見出し', None, '', [], 'どういう意味？', context='見出し\n本文の最初の段落。')
+        self.assertIn('<context>\n見出し\n本文の最初の段落。\n</context>', ask[0]['content'])
+
     def test_ask_messages_keep_last_six_rounds(self):
         msgs = ask_messages('文', None, '分析', [{'q': str(i), 'a': str(i)} for i in range(9)], '新')
         self.assertNotIn('2', [m['content'] for m in msgs if m['role'] == 'user'][:-1])

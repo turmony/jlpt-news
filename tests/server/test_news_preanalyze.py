@@ -69,26 +69,41 @@ class PreanalyzeTests(base.NewsHTTPBase):
         self.assertEqual(len(self.fake.requests), 4)
         self.assertLessEqual(self.fake.max_concurrent, 2)
 
-        # Every sentence now hits analysis_cache instantaneously with zero new hub calls.
+        # Every sentence now hits analysis_cache instantaneously with zero new hub calls
+        # when interactive /analyze passes the same article paragraphs + paragraph_index.
         for item in payload['items'][:4]:
             para = payload['paragraphs'][item['p']]
-            events = self.sse('/api/news/analyze', {'paragraph': para, 'tokens': list(item['s']), 'start': None, 'end': None})
+            events = self.sse('/api/news/analyze', {
+                'paragraph': para,
+                'tokens': list(item['s']),
+                'start': None,
+                'end': None,
+                'paragraphs': payload['paragraphs'],
+                'paragraph_index': item['p'],
+            })
             self.assertEqual(dict(events)['translation']['text'], '译文')
             self.assertNotIn('progress', [n for n, _ in events])
         self.assertEqual(len(self.fake.requests), 4)
+        # All 4 preanalyze prompts received the identical full-article context prefix.
+        ctxs = [req['messages'][-1]['content'] for req in self.fake.requests]
+        for msg in ctxs:
+            self.assertIn('<context>', msg)
+            self.assertIn('第一句です。第二句です。\n第三句です。第四句です。', msg)
 
     def test_skips_cached_sentences_and_completes_immediately_when_all_cached(self):
         self.use(script=[('chunks', [OK_XML], 0)])
         self.login()
         payload = article_payload()
 
-        # Pre-cache 2 sentences via normal /analyze.
+        # Pre-cache 2 sentences via normal /analyze with article paragraphs.
         for item in payload['items'][:2]:
             self.sse('/api/news/analyze', {
                 'paragraph': payload['paragraphs'][item['p']],
                 'tokens': list(item['s']),
                 'start': None,
                 'end': None,
+                'paragraphs': payload['paragraphs'],
+                'paragraph_index': item['p'],
             })
         self.assertEqual(len(self.fake.requests), 2)
 
@@ -241,11 +256,34 @@ class PreanalyzeTests(base.NewsHTTPBase):
         # Requesting an already in-flight sentence interactively joins the running pre-analysis
         # instead of firing a duplicate upstream call.
         para = payload['paragraphs'][0]
-        live_same = self.sse('/api/news/analyze', {'paragraph': para, 'tokens': list('第一句です。'), 'start': None, 'end': None})
+        live_same = self.sse('/api/news/analyze', {
+            'paragraph': para,
+            'tokens': list('第一句です。'),
+            'start': None,
+            'end': None,
+            'paragraphs': payload['paragraphs'],
+            'paragraph_index': 0,
+        })
         self.assertEqual(dict(live_same)['translation']['text'], '共享译文')
 
         done = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
         self.assertEqual(done['cached'], 2)
+        self.assertEqual(len(self.fake.requests), 2)
+
+    def test_preanalyze_rejects_reply_missing_translation_and_retries(self):
+        no_tr = '<analysis><particles><particle><phrase>一です</phrase><mark>です</mark><role>判断</role><usage>结句</usage></particle></particles></analysis>'
+        self.use(script=[
+            ('chunks', [no_tr], 0),
+            ('chunks', [OK_XML], 0),
+        ])
+        self.svc.preanalyze.max_concurrency = 1
+        self.svc.preanalyze.retry_backoffs = (0.0, 0.0)
+        self.login()
+        payload = article_payload('缺译文重试', ['一です。'])
+
+        self.json('/api/news/preanalyze/start', payload)
+        done = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
+        self.assertEqual((done['cached'], done['task']['completed'], done['task']['failed']), (1, 1, 0))
         self.assertEqual(len(self.fake.requests), 2)
 
         # Also verify slot headroom: while 2 pre-analysis workers hold 2 of 3 slots, an interactive

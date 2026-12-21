@@ -431,6 +431,96 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(events[-2], ('extra', {'text': '完全没有标签的回答'}))
         self.assertEqual(events[-1][1]['stage'], 'format')
 
+    def test_missing_translation_is_format_error_not_cached_and_broken_cache_replays_miss(self):
+        no_tr = '<analysis><grammar><item related="false"><form>〜ている</form><level>N4</level><brief>持续</brief><connection>Vて</connection><usage>持续</usage></item></grammar></analysis>'
+        self.use(script=[
+            ('chunks', [no_tr], 0),
+            ('chunks', ['<analysis><translation>正确译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><translation>修复译文</translation></analysis>'], 0),
+        ])
+        self.login()
+        events = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(events[-1][0], 'error')
+        self.assertEqual((events[-1][1]['stage'], events[-1][1]['reason']), ('format', '回复缺少译文'))
+
+        ok = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(ok)['translation']['text'], '正确译文')
+        self.assertEqual(len(self.fake.requests), 2)
+
+        # Simulate a legacy broken cache entry lacking <translation>: replay misses and re-fetches.
+        cache_key = self.svc._analysis_cache_key('codebuddy', 'DeepSeek-Flash', 'low', self.PARAGRAPH, self.SENTENCE, '')
+        self.svc.store.analysis_put(cache_key, no_tr)
+        repaired = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(dict(repaired)['translation']['text'], '修复译文')
+        self.assertEqual(len(self.fake.requests), 3)
+
+    def test_whole_sentence_filters_stray_selection_live_and_from_cache(self):
+        stray = ('<analysis><selection><reading>どうが</reading><role>误吐</role><meaning>误吐</meaning></selection>'
+                 '<translation>完整译文</translation></analysis>')
+        self.use(script=[('chunks', [stray], 0)])
+        self.login()
+        live = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertNotIn('selection', [n for n, _ in live])
+        self.assertEqual(dict(live)['translation']['text'], '完整译文')
+
+        cached = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertNotIn('selection', [n for n, _ in cached])
+        self.assertEqual(dict(cached)['translation']['text'], '完整译文')
+        self.assertEqual(len(self.fake.requests), 1)
+
+    def test_article_context_two_tier_builder_and_validation(self):
+        from server.news import MAX_CONTEXT_CHARS, build_article_context
+
+        self.assertEqual(build_article_context(['只有一段。'], 0), '')
+        short = ['主标题', '第一段导语。', '小标题', '第二段正文。']
+        c0 = build_article_context(short, 0)
+        c3 = build_article_context(short, 3)
+        self.assertEqual(c0, '\n'.join(short))
+        self.assertEqual(c0, c3)
+
+        # Long article (> MAX_CONTEXT_CHARS): heading gets forward-biased window including downstream body.
+        long_paras = ['主标题：松田好花の記事'] + [f'导语第{i}段' + 'あ' * 180 + '。' for i in range(1, 10)]
+        sub_idx = len(long_paras)
+        long_paras.append('疲れ切った夫「踏切に…」と心配に')
+        for j in range(1, 15):
+            marker = '踏切に飛び込んだのでは……' if j == 4 else ''
+            long_paras.append(f'小节第{j}段{marker}' + 'い' * 160 + '。')
+        sub_ctx = build_article_context(long_paras, sub_idx)
+        self.assertLessEqual(len(sub_ctx), MAX_CONTEXT_CHARS)
+        self.assertIn('主标题：松田好花の記事', sub_ctx)
+        self.assertIn('疲れ切った夫「踏切に…」と心配に', sub_ctx)
+        self.assertIn('踏切に飛び込んだのでは……', sub_ctx)
+        self.assertIn('……', sub_ctx)
+
+        # HTTP validation & propagation on /analyze and /ask.
+        self.use(script=[
+            ('chunks', ['<analysis><translation>标题译文</translation></analysis>'], 0),
+            ('chunks', ['这是松田好花的昵称。'], 0),
+        ])
+        self.login()
+        headline = 'このちゃん、ありがとう'
+        paras = [headline, '日向坂46の松田好花さんのことだ。']
+        body = {'paragraph': headline, 'tokens': list(headline), 'start': None, 'end': None,
+                'paragraphs': paras, 'paragraph_index': 0}
+        ev = self.sse('/api/news/analyze', body)
+        self.assertEqual(dict(ev)['translation']['text'], '标题译文')
+        user = self.fake.requests[0]['messages'][-1]['content']
+        self.assertIn('<context>', user)
+        self.assertIn('日向坂46の松田好花さんのことだ。', user)
+
+        ask_ev = self.sse('/api/news/ask', {**body, 'analysis': '<translation>标题译文</translation>',
+                                            'history': [], 'question': 'このちゃん是谁？'})
+        self.assertEqual(ask_ev[-1][0], 'done')
+        self.assertIn('日向坂46の松田好花さんのことだ。', self.fake.requests[1]['messages'][0]['content'])
+
+        for bad in (
+            {**body, 'paragraph_index': None},
+            {**body, 'paragraph_index': 1},
+            {**body, 'paragraph_index': 9},
+            {**body, 'paragraphs': []},
+        ):
+            self.assertEqual(self.json('/api/news/analyze', bad, status=400)['error']['stage'], 'client', bad)
+
     def test_analyze_cached_second_call_hits_no_hub_and_keys_by_model_effort_and_selection(self):
         models = [
             {'id': 'DeepSeek-Flash', 'name': 'DeepSeek-Flash', 'reasoning_supported_efforts': ['low', 'high']},

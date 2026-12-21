@@ -20,7 +20,7 @@
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
 import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
-import {paragraphFor} from './preanalyze.mjs';
+import {articleContextFor, paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
 
 export const MAX_ROUNDS = 6;
@@ -355,7 +355,13 @@ export function mountPanel(layer, marker) {
     const {sentenceId, start, end} = state;
     const sentence = marker.sentence(sentenceId);
     const tokens = sentence.tokens.map(token => token.s);
-    return {paragraph: paragraphFor(sentence.paragraph, tokens.join('')), tokens, start, end};
+    const body = {paragraph: paragraphFor(sentence.paragraph, tokens.join('')), tokens, start, end};
+    const ctx = articleContextFor(marker, sentence);
+    if (ctx) {
+      body.paragraphs = ctx.paragraphs;
+      body.paragraph_index = ctx.paragraph_index;
+    }
+    return body;
   }
 
   // ---- Analysis ----

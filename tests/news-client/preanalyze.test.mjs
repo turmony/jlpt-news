@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 
 import {configure} from '../../news-client/api.mjs';
-import {collectArticlePayload, createPreanalyzer, paragraphFor} from '../../news-client/preanalyze.mjs';
+import {articleContextFor, collectArticlePayload, createPreanalyzer, paragraphFor} from '../../news-client/preanalyze.mjs';
 import {mountDock} from '../../news-client/dock.mjs';
 
 class ClassList {
@@ -143,6 +143,12 @@ test('collectArticlePayload preserves order, skips untappable sentences, dedupli
   const sliced = paragraphFor(longPara, '対象の文。');
   assert.equal(sliced.length, 4000);
   assert.ok(sliced.includes('対象の文。'));
+
+  // articleContextFor matches collectArticlePayload paragraphs and index byte-for-byte.
+  const ctx0 = articleContextFor(marker, marker.sentence(1));
+  assert.deepEqual(ctx0, {paragraphs: payload.paragraphs, paragraph_index: 0});
+  const ctx1 = articleContextFor(marker, marker.sentence(4));
+  assert.deepEqual(ctx1, {paragraphs: payload.paragraphs, paragraph_index: 1});
 });
 
 test('dock pre-analysis lifecycle: status, start, polling progress, done, partial retry and cross-article lock cancel', async () => {

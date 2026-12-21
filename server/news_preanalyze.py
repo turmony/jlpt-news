@@ -41,9 +41,10 @@ def _is_rate_limit(error):
 
 
 def normalize_payload(data, max_paragraph=4000, allow_empty=False):
-    """Validate and deduplicate `{title?, paragraphs, items: [{p, s}]}` -> `(title, pairs, article_id)`.
+    """Validate and deduplicate `{title?, paragraphs, items: [{p, s}]}` -> `(title, paragraphs, pairs, article_id)`.
 
-    When `allow_empty=True` and neither `paragraphs` nor `items` is provided, returns `('', [], '')`
+    Each entry in `pairs` is `(p_idx, paragraph, sentence)`.
+    When `allow_empty=True` and neither `paragraphs` nor `items` is provided, returns `('', [], [], '')`
     so callers can inspect only the active background task.
     """
     if not isinstance(data, dict):
@@ -59,7 +60,7 @@ def normalize_payload(data, max_paragraph=4000, allow_empty=False):
     has_paragraphs = 'paragraphs' in data and data['paragraphs'] is not None
     has_items = 'items' in data and data['items'] is not None
     if allow_empty and not has_paragraphs and not has_items:
-        return title, [], ''
+        return title, [], [], ''
 
     paragraphs = data.get('paragraphs')
     items = data.get('items')
@@ -95,17 +96,17 @@ def normalize_payload(data, max_paragraph=4000, allow_empty=False):
         key = (para, sent)
         if key not in seen:
             seen.add(key)
-            pairs.append(key)
+            pairs.append((idx, para, sent))
 
     if not pairs:
-        return title, [], ''
-    encoded = json.dumps(pairs, ensure_ascii=False, separators=(',', ':')).encode('utf-8')
+        return title, [], [], ''
+    encoded = json.dumps([(para, sent) for _idx, para, sent in pairs], ensure_ascii=False, separators=(',', ':')).encode('utf-8')
     article_id = hashlib.sha256(encoded).hexdigest()[:16]
-    return title, pairs, article_id
+    return title, list(paragraphs), pairs, article_id
 
 
 class _PreanalyzeTask:
-    def __init__(self, task_id, article_id, title, provider, model, effort, items, pending_indices,
+    def __init__(self, task_id, article_id, title, provider, model, effort, paragraphs, items, pending_indices,
                  cached_count, concurrency, lock):
         self.id = task_id
         self.article_id = article_id
@@ -113,7 +114,8 @@ class _PreanalyzeTask:
         self.provider = provider
         self.model = model
         self.effort = effort
-        self.items = items  # [{'paragraph': str, 'sentence': str, 'cache_key': str}]
+        self.paragraphs = paragraphs
+        self.items = items  # [{'p': int, 'paragraph': str, 'sentence': str, 'context': str, 'cache_key': str}]
         # Pending entries: [idx, attempt, ready_at], ordered by idx for top-to-bottom reading priority.
         self.pending = [[idx, 0, 0.0] for idx in pending_indices]
         self.status = 'running' if self.pending else 'done'
@@ -185,14 +187,27 @@ class PreanalyzeManager:
         except NewsError as err:
             return False, err.to_dict(), None, None, None
 
-    def _build_items(self, provider, model, effort, pairs):
+    def _build_contexts(self, paragraphs, pairs):
+        from .news import build_article_context
+        contexts = {}
+        for p_idx, _para, _sent in pairs:
+            if p_idx not in contexts:
+                contexts[p_idx] = build_article_context(paragraphs, p_idx)
+        return contexts
+
+    def _build_items(self, provider, model, effort, paragraphs, pairs):
+        contexts = self._build_contexts(paragraphs, pairs)
         return [
             {
+                'p': p_idx,
                 'paragraph': para,
                 'sentence': sent,
-                'cache_key': self._service._analysis_cache_key(provider, model, effort, para, sent, ''),
+                'context': contexts[p_idx],
+                'cache_key': self._service._analysis_cache_key(
+                    provider, model, effort, para, sent, '', context=contexts[p_idx],
+                ),
             }
-            for para, sent in pairs
+            for p_idx, para, sent in pairs
         ]
 
     def _visible_task_locked(self, article_id, model_ready, provider, model, effort):
@@ -209,7 +224,7 @@ class PreanalyzeManager:
             return None
         return task.snapshot(article_id)
 
-    def _status_response(self, pairs, article_id, model_info=None):
+    def _status_response(self, paragraphs, pairs, article_id, model_info=None):
         if model_info is None:
             model_ready, model_error, provider, model, effort = self._active_model_info()
         else:
@@ -217,9 +232,12 @@ class PreanalyzeManager:
 
         cached = 0
         if pairs and model_ready:
+            contexts = self._build_contexts(paragraphs, pairs)
             keys = [
-                self._service._analysis_cache_key(provider, model, effort, para, sent, '')
-                for para, sent in pairs
+                self._service._analysis_cache_key(
+                    provider, model, effort, para, sent, '', context=contexts[p_idx],
+                )
+                for p_idx, para, sent in pairs
             ]
             cached = len(self._service.store.analysis_cached_keys(keys))
 
@@ -239,15 +257,15 @@ class PreanalyzeManager:
 
     # -- public API ------------------------------------------------------------
     def status(self, data, max_paragraph=4000):
-        _title, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=True)
-        return self._status_response(pairs, article_id)
+        _title, paragraphs, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=True)
+        return self._status_response(paragraphs, pairs, article_id)
 
     def start(self, data, max_paragraph=4000):
-        title, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=False)
+        title, paragraphs, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=False)
         if not pairs:
             raise _client_error('没有可分析的句子')
         provider, hub, model, effort = self._service._model()
-        items = self._build_items(provider, model, effort, pairs)
+        items = self._build_items(provider, model, effort, paragraphs, pairs)
         cached_keys = self._service.store.analysis_cached_keys([it['cache_key'] for it in items])
         pending_indices = [i for i, it in enumerate(items) if it['cache_key'] not in cached_keys]
         cached_count = len(items) - len(pending_indices)
@@ -280,6 +298,7 @@ class PreanalyzeManager:
                 provider=provider,
                 model=model,
                 effort=effort,
+                paragraphs=paragraphs,
                 items=items,
                 pending_indices=pending_indices,
                 cached_count=cached_count,
@@ -336,11 +355,12 @@ class PreanalyzeManager:
                 raise _client_error(R_NO_RETRY)
             if not existing.failed_indices and existing.status == 'done':
                 raise _client_error(R_NO_RETRY)
-            pairs = [(it['paragraph'], it['sentence']) for it in existing.items]
+            pairs = [(it['p'], it['paragraph'], it['sentence']) for it in existing.items]
+            paragraphs = list(existing.paragraphs)
             article_id = existing.article_id
             title = existing.title
 
-        items = self._build_items(provider, model, effort, pairs)
+        items = self._build_items(provider, model, effort, paragraphs, pairs)
         cached_keys = self._service.store.analysis_cached_keys([it['cache_key'] for it in items])
         pending_indices = [i for i, it in enumerate(items) if it['cache_key'] not in cached_keys]
         cached_count = len(items) - len(pending_indices)
@@ -355,6 +375,7 @@ class PreanalyzeManager:
                 provider=provider,
                 model=model,
                 effort=effort,
+                paragraphs=paragraphs,
                 items=items,
                 pending_indices=pending_indices,
                 cached_count=cached_count,
@@ -395,7 +416,7 @@ class PreanalyzeManager:
         task_id = data.get('task_id')
         if task_id is not None and (not isinstance(task_id, str) or not 1 <= len(task_id) <= 100):
             raise _client_error('任务编号无效')
-        _title, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=True)
+        _title, paragraphs, pairs, article_id = normalize_payload(data, max_paragraph=max_paragraph, allow_empty=True)
         with self._lock:
             self._expire_locked()
             task = self._task
@@ -405,7 +426,7 @@ class PreanalyzeManager:
                     task.cancel_reason = reason
                     task.finished_at = self._clock()
                     task.cond.notify_all()
-        return self._status_response(pairs, article_id)
+        return self._status_response(paragraphs, pairs, article_id)
 
     def cancel_if_settings_changed(self, provider, model=None, effort=None):
         """Auto-cancel any running batch whose snapshotted provider/model/effort no longer matches."""
@@ -484,6 +505,7 @@ class PreanalyzeManager:
                     sentence=item['sentence'],
                     cache_key=item['cache_key'],
                     stop_check=task.is_stopped,
+                    context=item['context'],
                 )
                 succeeded = True
             except ClientGone:

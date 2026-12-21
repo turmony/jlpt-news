@@ -44,6 +44,14 @@ MAX_PARAGRAPH = 4000        # a paragraph sent with an analysis or follow-up
 MAX_TOKENS = 400            # words in that sentence
 MAX_TOKEN = 100             # characters in one word
 MAX_GRAMMAR_ITEMS = 1       # keep at most one core grammar point per analysis
+MAX_CONTEXT_PARAGRAPHS = 200
+MAX_CONTEXT_SOURCE_CHARS = 30000
+MAX_CONTEXT_CHARS = 3500
+CONTEXT_HEAD_CHARS = 1000
+CONTEXT_WINDOW_CHARS = 2500
+CONTEXT_HEADING_BEFORE = 500
+CONTEXT_BODY_BEFORE = 1500
+_HEADING_ENDINGS = ('。', '！', '？', '」', '』', '）', ')')
 
 R_NO_MODEL = '请先点右下角按钮，在菜单里选择模型'
 R_NO_HUB = '未配置 CodeBuddy 网关'
@@ -62,6 +70,102 @@ def client_error(reason):
 
 def http_status(error):
     return 400 if error.stage == 'client' else 502
+
+
+def _looks_like_heading(paragraphs, idx):
+    text = paragraphs[idx].strip()
+    if idx <= 2 and len(text) <= 100:
+        return True
+    return len(text) <= 60 and not text.endswith(_HEADING_ENDINGS)
+
+
+def build_article_context(paragraphs, idx):
+    """Build deterministic read-only article context for paragraph `idx`.
+
+    - Normal articles (joined length <= MAX_CONTEXT_CHARS): full article text, identical
+      across every sentence so upstream prompt caching hits on every subsequent sentence.
+    - Long articles (> MAX_CONTEXT_CHARS): article head (up to CONTEXT_HEAD_CHARS) plus a
+      local window around `idx` (forward-biased for headings/subheadings), deduplicated.
+    """
+    if not paragraphs or len(paragraphs) <= 1:
+        return ''
+    n = len(paragraphs)
+    if not 0 <= idx < n:
+        return ''
+    full = '\n'.join(paragraphs)
+    if len(full) <= MAX_CONTEXT_CHARS:
+        return full
+
+    # 1) Head / lead block: paragraph 0..head_end within CONTEXT_HEAD_CHARS.
+    head_parts = []
+    head_len = 0
+    head_end = -1
+    for i, para in enumerate(paragraphs):
+        add = len(para) + (1 if head_parts else 0)
+        if head_parts and head_len + add > CONTEXT_HEAD_CHARS:
+            break
+        if not head_parts and len(para) > CONTEXT_HEAD_CHARS:
+            head_parts.append(para[:CONTEXT_HEAD_CHARS])
+            head_len = CONTEXT_HEAD_CHARS
+            head_end = i
+            break
+        head_parts.append(para)
+        head_len += add
+        head_end = i
+
+    # 2) Local window around `idx`: forward-biased for headings/subheadings.
+    sep_overhead = 4  # '\n……\n' when head and window do not touch
+    window_budget = max(200, min(CONTEXT_WINDOW_CHARS, MAX_CONTEXT_CHARS - head_len - sep_overhead))
+    target_text = paragraphs[idx]
+    if len(target_text) >= window_budget:
+        win_start = win_end = idx
+        win_parts = [target_text[:window_budget]]
+    else:
+        remaining = window_budget - len(target_text)
+        before_cap = CONTEXT_HEADING_BEFORE if _looks_like_heading(paragraphs, idx) else CONTEXT_BODY_BEFORE
+        before_budget = min(before_cap, remaining)
+        after_budget = remaining - before_budget
+
+        win_start = idx
+        used_before = 0
+        for i in range(idx - 1, -1, -1):
+            cost = len(paragraphs[i]) + 1
+            if used_before + cost > before_budget:
+                break
+            used_before += cost
+            win_start = i
+
+        after_budget += (before_budget - used_before)
+        win_end = idx
+        used_after = 0
+        for i in range(idx + 1, n):
+            cost = len(paragraphs[i]) + 1
+            if used_after + cost > after_budget:
+                break
+            used_after += cost
+            win_end = i
+
+        # Roll unused after-budget back to before when near the end of the article.
+        leftover = after_budget - used_after
+        if leftover > 0 and win_start > 0:
+            for i in range(win_start - 1, -1, -1):
+                cost = len(paragraphs[i]) + 1
+                if cost > leftover:
+                    break
+                leftover -= cost
+                win_start = i
+        win_parts = paragraphs[win_start:win_end + 1]
+
+    if win_start <= head_end + 1:
+        merged_end = max(head_end, win_end)
+        if head_end == 0 and len(paragraphs[0]) > CONTEXT_HEAD_CHARS:
+            parts = head_parts + paragraphs[1:merged_end + 1]
+        else:
+            parts = paragraphs[0:merged_end + 1]
+        joined = '\n'.join(parts)
+        return joined[:MAX_CONTEXT_CHARS]
+
+    return '\n'.join(head_parts) + '\n……\n' + '\n'.join(win_parts)
 
 
 def sse_frame(event, data=None, event_id=None):
@@ -346,9 +450,9 @@ class NewsService:
         return f'{provider}:{model}'
 
     @staticmethod
-    def _analysis_cache_key(provider, model, effort, paragraph, sentence, selection):
+    def _analysis_cache_key(provider, model, effort, paragraph, sentence, selection, context=''):
         payload = json.dumps(
-            [provider, model, effort or '', ANALYSIS_PROMPT_HASH, paragraph, sentence, selection],
+            [provider, model, effort or '', ANALYSIS_PROMPT_HASH, context, paragraph, sentence, selection],
             ensure_ascii=False,
             separators=(',', ':'),
         )
@@ -567,7 +671,7 @@ class NewsService:
 
     # -- sentence arguments --------------------------------------------------------
     def _selection_args(self, data):
-        """(paragraph, tokens, start, end) from a body the userscript built."""
+        """(paragraph, tokens, start, end, context) from a body the userscript built."""
         paragraph, tokens = data.get('paragraph'), data.get('tokens')
         start, end = data.get('start'), data.get('end')
         if not isinstance(paragraph, str) or not 1 <= len(paragraph) <= MAX_PARAGRAPH:
@@ -584,14 +688,34 @@ class NewsService:
                 raise client_error('选中范围无效')
             if end >= len(tokens):
                 raise client_error('选中范围超出句子')
-        return paragraph, tokens, start, end
+        context = ''
+        paragraphs = data.get('paragraphs')
+        paragraph_index = data.get('paragraph_index')
+        if (paragraphs is None) != (paragraph_index is None):
+            raise client_error('文章上下文无效')
+        if paragraphs is not None:
+            if not isinstance(paragraphs, list) or not 1 <= len(paragraphs) <= MAX_CONTEXT_PARAGRAPHS:
+                raise client_error('文章上下文无效')
+            total_chars = 0
+            for p in paragraphs:
+                if not isinstance(p, str) or not 1 <= len(p) <= MAX_PARAGRAPH:
+                    raise client_error('文章上下文无效')
+                total_chars += len(p)
+            if total_chars > MAX_CONTEXT_SOURCE_CHARS:
+                raise client_error('文章上下文超过 %d 字' % MAX_CONTEXT_SOURCE_CHARS)
+            if type(paragraph_index) is not int or not 0 <= paragraph_index < len(paragraphs):
+                raise client_error('文章上下文索引无效')
+            if paragraphs[paragraph_index] != paragraph:
+                raise client_error('文章上下文与段落不匹配')
+            context = build_article_context(paragraphs, paragraph_index)
+        return paragraph, tokens, start, end, context
 
     def analyze_args(self, data):
         """Validate an analyze body before any stream starts (NewsError('client') -> HTTP 400)."""
         return self._selection_args(data)
 
     def ask_args(self, data):
-        paragraph, tokens, start, end = self._selection_args(data)
+        paragraph, tokens, start, end, context = self._selection_args(data)
         analysis = data.get('analysis') or ''
         if not isinstance(analysis, str) or len(analysis) > MAX_ANALYSIS:
             raise client_error('分析内容无效')
@@ -606,7 +730,7 @@ class NewsService:
         if not isinstance(question, str) or not question.strip() or len(question) > MAX_QUESTION:
             raise client_error('问题为空或超过 %d 字' % MAX_QUESTION)
         history = [{'q': h['q'], 'a': h['a']} for h in history[-MAX_HISTORY_ROUNDS:]]
-        return paragraph, tokens, start, end, analysis, history, question.strip()
+        return paragraph, tokens, start, end, analysis, history, question.strip(), context
 
     @staticmethod
     def job_name(data):
@@ -632,10 +756,14 @@ class NewsService:
             data = self.grammar.enrich_item(data)
         emit(name, data)
 
-    def _replay_cached_analysis(self, cached, emit):
+    def _replay_cached_analysis(self, cached, emit, has_selection=False):
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
-        if any(name != 'extra' for name, _ in cached_events):
+        has_translation = any(
+            name == 'translation' and bool((data.get('text') or '').strip())
+            for name, data in cached_events
+        )
+        if has_translation:
             # Keep at most MAX_GRAMMAR_ITEMS grammar items, preferring a related item if present.
             grammar_indices = [i for i, (name, _) in enumerate(cached_events) if name == 'grammar']
             keep_grammar = set()
@@ -644,6 +772,8 @@ class NewsService:
                 chosen = (related_indices + [i for i in grammar_indices if i not in related_indices])[:MAX_GRAMMAR_ITEMS]
                 keep_grammar = set(chosen)
             for idx, (name, data) in enumerate(cached_events):
+                if name == 'selection' and not has_selection:
+                    continue
                 if name == 'grammar' and idx not in keep_grammar:
                     continue
                 self._emit_analysis_event(emit, name, data)
@@ -680,13 +810,14 @@ class NewsService:
                     emit(None)
             return entry.analysis_text
 
-    def analyze(self, paragraph, tokens, start, end, emit):
+    def analyze(self, paragraph, tokens, start, end, context='', emit=None):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
+            has_selection = bool(selection)
             provider, hub, model, effort = self._model()
-            cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection)
+            cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection, context=context)
             cached = self.store.analysis_get(cache_key)
-            if cached is not None and self._replay_cached_analysis(cached, emit):
+            if cached is not None and self._replay_cached_analysis(cached, emit, has_selection=has_selection):
                 return
 
             # If a background pre-analysis (or another identical request) is already running this
@@ -695,28 +826,33 @@ class NewsService:
             if not owned:
                 self._progress(emit, 'model', '等待模型回应…')
                 shared_text = self._wait_inflight(entry, emit=emit)
-                if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
+                if shared_text is not None and self._replay_cached_analysis(shared_text, emit, has_selection=has_selection):
                     return
                 cached = self.store.analysis_get(cache_key)
-                if cached is not None and self._replay_cached_analysis(cached, emit):
+                if cached is not None and self._replay_cached_analysis(cached, emit, has_selection=has_selection):
                     return
                 entry, owned = self._claim_or_get_inflight(cache_key)
                 if not owned:
                     shared_text = self._wait_inflight(entry, emit=emit)
-                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
+                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit, has_selection=has_selection):
                         return
                     entry = None
 
             parser = AnalysisParser()
             parts = []
             sections = [0]
+            has_translation = [False]
             grammar_emitted = [0]
 
             def send(events):
                 emitted_any = False
                 for name, data in events:
+                    if name == 'selection' and not has_selection:
+                        continue
                     if name != 'extra':
                         sections[0] += 1
+                    if name == 'translation' and (data.get('text') or '').strip():
+                        has_translation[0] = True
                     if name == 'grammar':
                         if grammar_emitted[0] >= MAX_GRAMMAR_ITEMS:
                             continue
@@ -734,10 +870,15 @@ class NewsService:
             try:
                 with self._slot(emit, interactive=True):
                     self._progress(emit, 'model', '等待模型回应…')
-                    self._stream(hub, model, analysis_messages(paragraph, sentence, selection), effort, on_text, emit)
+                    self._stream(
+                        hub, model, analysis_messages(paragraph, sentence, selection, context=context),
+                        effort, on_text, emit,
+                    )
                 send(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
+                if not has_translation[0]:
+                    raise NewsError('format', '回复缺少译文')
                 analysis_text = ''.join(parts)
                 self.store.analysis_put(cache_key, analysis_text)
                 emit('done', {'analysis_text': analysis_text})
@@ -748,7 +889,7 @@ class NewsService:
                 if owned and entry is not None:
                     self._finish_inflight(cache_key, entry, analysis_text=analysis_text, error=err)
 
-    def _preanalyze_one(self, provider, hub, model, effort, paragraph, sentence, cache_key, stop_check):
+    def _preanalyze_one(self, provider, hub, model, effort, paragraph, sentence, cache_key, stop_check, context=''):
         with _located('预分析'):
             if stop_check():
                 raise ClientGone()
@@ -769,19 +910,27 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
+            has_translation = [False]
 
             def check_emit(_event, _data=None):
                 if stop_check():
                     raise ClientGone()
+
+            def record(events):
+                for name, data in events:
+                    if name == 'selection':
+                        continue
+                    if name != 'extra':
+                        sections[0] += 1
+                    if name == 'translation' and (data.get('text') or '').strip():
+                        has_translation[0] = True
 
             def on_text(chunk):
                 if stop_check():
                     raise ClientGone()
                 parts.append(chunk)
                 events = parser.feed(chunk)
-                for name, _data in events:
-                    if name != 'extra':
-                        sections[0] += 1
+                record(events)
                 return bool(events)
 
             analysis_text = None
@@ -790,12 +939,15 @@ class NewsService:
                 with self._slot(interactive=False, stop_check=stop_check):
                     if stop_check():
                         raise ClientGone()
-                    self._stream(hub, model, analysis_messages(paragraph, sentence, ''), effort, on_text, check_emit)
-                for name, _data in parser.close():
-                    if name != 'extra':
-                        sections[0] += 1
+                    self._stream(
+                        hub, model, analysis_messages(paragraph, sentence, '', context=context),
+                        effort, on_text, check_emit,
+                    )
+                record(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
+                if not has_translation[0]:
+                    raise NewsError('format', '回复缺少译文')
                 analysis_text = ''.join(parts)
                 self.store.analysis_put(cache_key, analysis_text)
             except BaseException as exc:
@@ -822,7 +974,7 @@ class NewsService:
         with _located('取消预分析'):
             return self.preanalyze.cancel(data, max_paragraph=MAX_PARAGRAPH)
 
-    def ask(self, paragraph, tokens, start, end, analysis_text, history, question, emit):
+    def ask(self, paragraph, tokens, start, end, analysis_text, history, question, context='', emit=None):
         with _located('追问'):
             sentence, selection = self._sentence_texts(tokens, start, end)
             _provider, hub, model, effort = self._model()
@@ -831,7 +983,9 @@ class NewsService:
                 emit('delta', {'text': chunk})
                 return True
 
-            messages = ask_messages(sentence, selection, analysis_text, history[-MAX_HISTORY_ROUNDS:], question)
+            messages = ask_messages(
+                sentence, selection, analysis_text, history[-MAX_HISTORY_ROUNDS:], question, context=context,
+            )
             with self._slot(emit):
                 self._progress(emit, 'model', '等待模型回应…')
                 self._stream(hub, model, messages, effort, on_text, emit)
