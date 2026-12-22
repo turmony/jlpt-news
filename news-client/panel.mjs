@@ -16,7 +16,7 @@
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
 import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
-import {bindSheetDrag, node, roundNode, scriptBug, sendIcon, stopIcon} from './chat-ui.mjs';
+import {bindSheetDrag, hideAnimated, node, roundNode, scriptBug, sendIcon, showAnimated, stopIcon} from './chat-ui.mjs';
 import {articleContextFor, orderedSentenceIds, paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
 
@@ -27,6 +27,7 @@ const MAX_HISTORY_TEXT = 4000;
 const MAX_ANALYSIS = 20000;
 const WIDE = matchMedia('(min-width: 900px) and (orientation: landscape)');
 const COARSE = matchMedia('(pointer: coarse)');
+const REDUCED = matchMedia('(prefers-reduced-motion: reduce)');
 
 function section(name, label) {
   const element = node('section', `news-panel-section ${name}`);
@@ -202,8 +203,8 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     else submitQuestion();
   });
 
-  const layout = () => {
-    const open = !root.hidden;
+  const layout = (forceOpen = null) => {
+    const open = forceOpen !== null ? forceOpen : (!root.hidden && !root.hasAttribute?.('data-closing'));
     layer.classList.toggle('panel-open', open);
     layer.classList.toggle('panel-wide', open && WIDE.matches);
     layer.classList.toggle('panel-full', open && root.classList.contains('is-full'));
@@ -666,10 +667,10 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   }
 
   function show(switched) {
-    const opening = root.hidden;
+    const opening = root.hidden || root.hasAttribute?.('data-closing');
     if (opening) onOpen?.();
-    root.hidden = false;
-    layout();
+    showAnimated(root);
+    layout(true);
     if (opening || switched) reveal();
   }
 
@@ -686,10 +687,12 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     let delta = 0;
     if (bottom > limit) delta = bottom - limit;
     if (top - delta < 16) delta = top - 16;
-    if (delta) window.scrollBy(0, delta);
+    if (delta) {
+      window.scrollBy({top: delta, left: 0, behavior: REDUCED.matches ? 'auto' : 'smooth'});
+    }
   }
 
-  function closePanel() {
+  function closePanel({immediate = false} = {}) {
     analysisRun++;
     analyzing?.abort();
     analyzing = null;
@@ -705,15 +708,15 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     input.value = '';
     syncFieldSize();
     syncSendButton();
-    root.hidden = true;
     root.classList.remove('is-full', 'is-dragging');
     root.style.removeProperty('--sheet-height');
     layer.classList.remove('panel-dragging');
-    layout();
+    hideAnimated(root, {immediate});
+    layout(false);
     clearSelection();
   }
 
-  closeButton.addEventListener('click', closePanel);
+  closeButton.addEventListener('click', () => closePanel());
   document.addEventListener('jlpt:select-sentence', event => select(event.detail?.sentenceId));
 
   // ---- Bottom sheet: drag the handle up to full screen, down to half height or closed ----

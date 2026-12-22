@@ -39,6 +39,11 @@
   --shadow-m: 0 2px 6px rgba(20, 24, 33, 0.1), 0 12px 32px rgba(20, 24, 33, 0.18);
   --shadow-up: 0 -2px 6px rgba(20, 24, 33, 0.06), 0 -12px 32px rgba(20, 24, 33, 0.16);
   --blur: saturate(1.6) blur(14px);
+  --ease-enter: cubic-bezier(0.05, 0.7, 0.1, 1);
+  --ease-exit: cubic-bezier(0.3, 0, 0.8, 0.15);
+  --ease-standard: cubic-bezier(0.2, 0, 0, 1);
+  --shimmer-base: rgba(20, 24, 33, 0.08);
+  --shimmer-hi: rgba(20, 24, 33, 0.16);
   color-scheme: light;
 }
 .layer[data-theme=dark] {
@@ -72,6 +77,8 @@
   --shadow-s: 0 1px 2px rgba(0, 0, 0, 0.4), 0 4px 12px rgba(0, 0, 0, 0.4);
   --shadow-m: 0 2px 6px rgba(0, 0, 0, 0.4), 0 12px 32px rgba(0, 0, 0, 0.55);
   --shadow-up: 0 -2px 6px rgba(0, 0, 0, 0.3), 0 -12px 32px rgba(0, 0, 0, 0.5);
+  --shimmer-base: rgba(255, 255, 255, 0.09);
+  --shimmer-hi: rgba(255, 255, 255, 0.19);
   color-scheme: dark;
 }
 @supports not ((backdrop-filter: blur(1px)) or (-webkit-backdrop-filter: blur(1px))) {
@@ -112,6 +119,18 @@
 @keyframes news-caret-blink {
   0%, 100% { opacity: 0.85; }
   50% { opacity: 0.2; }
+}
+@keyframes news-shimmer {
+  0% { background-position: 200% 0; }
+  100% { background-position: -200% 0; }
+}
+@keyframes news-section-in {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+@keyframes news-fade-in {
+  from { opacity: 0; }
+  to { opacity: 1; }
 }
 @media (prefers-reduced-motion: reduce) {
   .layer *, .layer *::before, .layer *::after { animation: none !important; transition: none !important; }
@@ -520,6 +539,30 @@
   box-shadow: var(--shadow-m);
   font-size: 15px;
   line-height: 1.6;
+  opacity: 1;
+  transform: translateY(0) scale(1);
+  transform-origin: top center;
+  transition: opacity 220ms var(--ease-enter), transform 220ms var(--ease-enter);
+}
+.news-card[data-placement=top] { transform-origin: bottom center; }
+@starting-style {
+  .news-card {
+    opacity: 0;
+    transform: translateY(-6px) scale(0.96);
+  }
+  .news-card[data-placement=top] {
+    opacity: 0;
+    transform: translateY(6px) scale(0.96);
+  }
+}
+.news-card[data-closing] {
+  opacity: 0;
+  transform: translateY(-4px) scale(0.97);
+  pointer-events: none;
+  transition: opacity 140ms var(--ease-exit), transform 140ms var(--ease-exit);
+}
+.news-card[data-closing][data-placement=top] {
+  transform: translateY(4px) scale(0.97);
 }
 @supports (max-height: 1dvh) {
   .news-card { max-height: calc(100dvh - 16px); }
@@ -610,6 +653,23 @@
 }
 .news-card-meaning { margin: 6px 0 10px; overflow-wrap: break-word; }
 .news-card-meaning .news-progress, .news-card-meaning .news-error { margin: 0; }
+.news-card-meaning-text { display: inline; animation: news-fade-in 180ms var(--ease-enter); }
+.news-meaning-skeleton {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+  padding: 4px 0;
+}
+.news-skeleton-line {
+  display: block;
+  height: 12px;
+  border-radius: 999px;
+  background: linear-gradient(90deg, var(--shimmer-base) 25%, var(--shimmer-hi) 50%, var(--shimmer-base) 75%);
+  background-size: 200% 100%;
+  animation: news-shimmer 1.3s ease-in-out infinite;
+}
+.news-skeleton-line.is-wide { width: 88%; }
+.news-skeleton-line.is-short { width: 54%; }
 /* JLPT vocab-book section inside the word card. */
 .news-card-vocab { margin: 0 0 10px; }
 .news-card-vocab[hidden] { display: none; }
@@ -789,8 +849,33 @@
   border-radius: 22px 22px 0 0;
   background: var(--surface-solid);
   box-shadow: var(--shadow-up);
+  opacity: 1;
+  transform: translateY(0);
+  transition:
+    display 280ms var(--ease-enter),
+    transform 280ms var(--ease-enter),
+    opacity 220ms var(--ease-enter),
+    height 260ms var(--ease-standard);
+  transition-behavior: allow-discrete;
 }
+.news-panel.is-dragging { transition: none; }
 .news-panel.is-full { height: var(--sheet-height, 100vh); border-radius: 0; padding-top: env(safe-area-inset-top); }
+@starting-style {
+  .news-panel {
+    opacity: 0;
+    transform: translateY(100%);
+  }
+}
+.news-panel:where([hidden], [data-closing]) {
+  opacity: 0;
+  transform: translateY(100%);
+  pointer-events: none;
+  transition:
+    display 200ms var(--ease-exit),
+    transform 200ms var(--ease-exit),
+    opacity 160ms var(--ease-exit);
+  transition-behavior: allow-discrete;
+}
 .news-panel[hidden] { display: none; }
 @supports (height: 1dvh) {
   .news-panel { height: var(--sheet-height, 55dvh); }
@@ -936,6 +1021,7 @@
   line-height: 1.7;
   overflow-wrap: anywhere;
 }
+.news-panel-section:not([hidden]) { animation: news-section-in 220ms var(--ease-enter); }
 .news-panel-section h3 { margin: 16px 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .news-panel-section:first-child h3 { margin-top: 0; }
 .news-panel-section p { margin: 0; }
@@ -995,6 +1081,7 @@
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--tint);
+  animation: news-section-in 200ms var(--ease-enter);
 }
 .news-chunk-head {
   display: flex;
@@ -1376,13 +1463,28 @@
     border-radius: 0;
     box-shadow: -8px 0 24px rgba(20, 24, 33, 0.12);
     padding-top: env(safe-area-inset-top);
+    transform: translateX(0);
+  }
+  @starting-style {
+    .news-panel, .news-panel.is-full {
+      opacity: 0;
+      transform: translateX(100%);
+    }
+  }
+  .news-panel:where([hidden], [data-closing]),
+  .news-panel.is-full:where([hidden], [data-closing]) {
+    opacity: 0;
+    transform: translateX(100%);
   }
   .news-panel-handle { display: none; }
 }
 
 /* The dock keeps out of the open panel's way: left of the column, above the sheet, hidden while the
    sheet is full screen or being dragged. It stays above the panel so its menu is never covered. */
-.news-dock { z-index: 2; }
+.news-dock {
+  z-index: 2;
+  transition: right 280ms var(--ease-enter), bottom 280ms var(--ease-enter), opacity 180ms var(--ease-standard);
+}
 .layer.panel-wide .news-dock { right: calc(35vw + 12px); }
 .layer.panel-open:not(.panel-wide) .news-dock { bottom: calc(55vh + 12px); }
 .layer.panel-open:not(.panel-wide) .news-dock-menu { max-height: calc(45vh - 88px); }

@@ -8,7 +8,8 @@
 // position; its × button, tapping elsewhere, Escape or scrolling the page closes it.
 // Rapid taps: lookups are sent LOOKUP_DELAY ms after the tap, so a word tapped over within that
 // time is never asked for, and a newer tap aborts older requests so only the last word's answer is shown.
-import {clientInfo, errorLine, NewsFailure, postJSON, progressLine} from './api.mjs';
+import {clientInfo, errorLine, NewsFailure, postJSON} from './api.mjs';
+import {removeAnimated} from './chat-ui.mjs';
 
 export const LOOKUP_DELAY = 150;
 
@@ -122,12 +123,24 @@ function clearMergeHighlight() {
 
 function paintMergeHighlight(state) {
   clearMergeHighlight();
-  if (!state || state.start >= state.end || typeof document?.querySelectorAll !== 'function') return;
+  if (!state || !Number.isInteger(state.start) || !Number.isInteger(state.end)
+      || state.start > state.end || typeof document?.querySelectorAll !== 'function') return;
   for (let i = state.start; i <= state.end; i++) {
     for (const el of document.querySelectorAll(`.jlpt-t[data-s="${state.sentenceId}"][data-i="${i}"]`)) {
       el.classList?.add('jlpt-card-merge');
     }
   }
+}
+
+function meaningSkeleton() {
+  const wrap = node('div', 'news-meaning-skeleton');
+  wrap.setAttribute('role', 'status');
+  wrap.setAttribute('aria-label', '正在查询释义');
+  wrap.append(
+    node('span', 'news-skeleton-line is-wide'),
+    node('span', 'news-skeleton-line is-short'),
+  );
+  return wrap;
 }
 
 function node(tag, className, text) {
@@ -152,15 +165,16 @@ function clientTimeZone() {
   return {tz, tz_offset_min: Number.isInteger(offset) ? offset : null};
 }
 
-export function closeWordCard() {
+export function closeWordCard({immediate = false} = {}) {
   if (!current) return;
-  clearTimeout(current.timer);
-  current.controller.abort();
-  current.vocabController.abort();
-  current.rankController.abort();
-  clearMergeHighlight();
-  current.root.remove();
+  const closing = current;
   current = null;
+  clearTimeout(closing.timer);
+  closing.controller.abort();
+  closing.vocabController.abort();
+  closing.rankController.abort();
+  clearMergeHighlight();
+  removeAnimated(closing.root, {immediate});
 }
 
 // After a re-render the tapped piece is gone but the word comes back with the same sentence id
@@ -183,9 +197,14 @@ function place(state) {
   const cardWidth = state.root.offsetWidth;
   const cardHeight = state.root.offsetHeight;
   let top = rect.bottom + gap;
-  if (top + cardHeight > height - margin && rect.top - gap - cardHeight >= margin) top = rect.top - gap - cardHeight;
+  let placedAbove = false;
+  if (top + cardHeight > height - margin && rect.top - gap - cardHeight >= margin) {
+    top = rect.top - gap - cardHeight;
+    placedAbove = true;
+  }
   top = Math.max(margin, Math.min(top, height - margin - cardHeight));
   const left = Math.max(margin, Math.min(rect.left, width - margin - cardWidth));
+  if (state.root.dataset) state.root.dataset.placement = placedAbove ? 'top' : 'bottom';
   state.root.style.left = `${left}px`;
   state.root.style.top = `${top}px`;
 }
@@ -198,7 +217,7 @@ function failureInfo(error, path = '/api/news/gloss') {
 function lookupGloss(state, meaning) {
   state.controller.abort();
   const controller = state.controller = new AbortController();
-  meaning.replaceChildren(progressLine('正在查询释义…'));
+  meaning.replaceChildren(meaningSkeleton());
   place(state);
   const {token} = state;
   const reading = token.lr || token.r || '';
@@ -207,7 +226,7 @@ function lookupGloss(state, meaning) {
     let shown;
     try {
       const data = await postJSON('/api/news/gloss', body, {signal: controller.signal});
-      shown = () => { meaning.textContent = data.meaning; };
+      shown = () => { meaning.replaceChildren(node('span', 'news-card-meaning-text', data.meaning)); };
     } catch (error) {
       shown = () => meaning.replaceChildren(errorLine(failureInfo(error, '/api/news/gloss'), () => lookupGloss(state, meaning)));
     }
@@ -599,7 +618,7 @@ function scheduleLookups(state) {
   state.controller.abort();
   state.vocabController.abort();
   state.rankController.abort();
-  state.meaning.replaceChildren(progressLine('正在查询释义…'));
+  state.meaning.replaceChildren(meaningSkeleton());
   state.vocab = {phase: 'hidden', candidates: [], bestId: null, ranking: false, error: null};
   renderVocab(state);
   state.timer = setTimeout(() => {
@@ -622,7 +641,7 @@ function applyRange(state, nextStart, nextEnd, recordHistory) {
 }
 
 export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '', tokens = null) {
-  closeWordCard();
+  closeWordCard({immediate: true});
   const root = node('div', 'news-card');
   root.setAttribute('role', 'dialog');
   root.lang = 'zh-CN';
@@ -683,6 +702,7 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
   };
   renderHeader(state);
   renderExpandBar(state);
+  paintMergeHighlight(state);
   scheduleLookups(state);
 }
 

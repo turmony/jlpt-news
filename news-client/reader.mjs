@@ -1,21 +1,23 @@
 // Gestures on the words marks.mjs wrapped on the news page, and the selected sentence.
 // Pointer Events, so touch, pen and mouse behave alike:
 //   tap a word                          -> word card (wordcard.mjs); punctuation and digits do nothing
-//   press 380 ms anywhere in a sentence -> highlights the sentence and immediately fires
+//   press 100 ms..380 ms in a sentence  -> sentence gently charges warm yellow (.jlpt-holding)
+//   hold reaches 380 ms                 -> locks .jlpt-sel with confirm flash and fires
 //                                          jlpt:select-sentence {sentenceId}
-//   drag anywhere                       -> cancels the pending press so the page scrolls natively
-// Moving more than 10 px before the 380 ms are up cancels the press. This module listens to
-// jlpt:select-sentence (whoever fires it, e.g. word card or panel prev/next) and keeps .jlpt-sel
-// in sync across re-renders.
+//   drag > 10 px before 380 ms          -> cancels press & charge cleanly so page scrolls natively
+// Listens to jlpt:select-sentence (whoever fires it, e.g. word card or panel prev/next) and keeps
+// .jlpt-sel in sync across re-renders.
 import {anchorWordCard, closeWordCard, showWordCard} from './wordcard.mjs';
 
+export const HOLD_FEEDBACK_MS = 100;
 export const LONG_PRESS_MS = 380;
 export const MOVE_TOLERANCE_PX = 10;
 
 let marker = null;
 let roots = () => [];
 let selection = null; // {sentenceId}
-let press = null;     // {pointerId, x, y, el, sentenceId, index, fired, moved, timer}
+let press = null;     // {pointerId, x, y, el, sentenceId, index, fired, moved, holdTimer, fireTimer}
+let flashTimer = 0;
 
 // {sentenceId} or null.
 export function currentSelection() {
@@ -28,18 +30,50 @@ export function clearSelection() {
   paint();
 }
 
-// ---- Selection state ----
-function highlight(sentenceId) {
-  for (const element of document.querySelectorAll('.jlpt-sel')) element.classList.remove('jlpt-sel');
-  const found = sentenceId == null ? null : marker.sentence(sentenceId);
-  if (!found) return;
-  for (const pieces of found.spans) {
-    for (const span of pieces) span.classList.add('jlpt-sel');
+// ---- Selection & press feedback state ----
+function clearClass(name) {
+  for (const element of document.querySelectorAll(`.${name}`)) element.classList.remove(name);
+}
+
+function setWordPress(sentenceId, index, on) {
+  clearClass('jlpt-press');
+  if (!on) return;
+  const found = marker?.sentence(sentenceId);
+  const pieces = found?.spans?.[index];
+  if (pieces) {
+    for (const span of pieces) span.classList.add('jlpt-press');
   }
 }
 
-function paint() {
-  highlight(selection ? selection.sentenceId : null);
+function setSentenceHolding(sentenceId, on) {
+  clearClass('jlpt-holding');
+  if (!on) return;
+  const found = marker?.sentence(sentenceId);
+  if (!found) return;
+  for (const pieces of found.spans) {
+    for (const span of pieces) span.classList.add('jlpt-holding');
+  }
+}
+
+function highlight(sentenceId, flash = false) {
+  clearTimeout(flashTimer);
+  clearClass('jlpt-sel');
+  clearClass('jlpt-sel-flash');
+  const found = sentenceId == null ? null : marker.sentence(sentenceId);
+  if (!found) return;
+  for (const pieces of found.spans) {
+    for (const span of pieces) {
+      span.classList.add('jlpt-sel');
+      if (flash) span.classList.add('jlpt-sel-flash');
+    }
+  }
+  if (flash) {
+    flashTimer = setTimeout(() => clearClass('jlpt-sel-flash'), 280);
+  }
+}
+
+function paint(flash = false) {
+  highlight(selection ? selection.sentenceId : null, flash);
 }
 
 const fire = (name, detail) => document.dispatchEvent(new CustomEvent(name, {detail}));
@@ -47,8 +81,11 @@ const fire = (name, detail) => document.dispatchEvent(new CustomEvent(name, {det
 function onSelectSentence(event) {
   const id = event.detail?.sentenceId;
   if (!marker.sentence(id)) return;
+  const changed = !selection || selection.sentenceId !== id;
   selection = {sentenceId: id};
-  paint();
+  setSentenceHolding(null, false);
+  setWordPress(null, null, false);
+  paint(changed && Boolean(event.detail?.flash));
 }
 
 // ---- Gestures ----
@@ -64,8 +101,13 @@ function tokenOf(target) {
 }
 
 function endPress() {
-  if (press) clearTimeout(press.timer);
+  if (press) {
+    clearTimeout(press.holdTimer);
+    clearTimeout(press.fireTimer);
+  }
   press = null;
+  setWordPress(null, null, false);
+  setSentenceHolding(null, false);
 }
 
 function onPointerDown(event) {
@@ -75,22 +117,32 @@ function onPointerDown(event) {
   if (!el) return;
   const sentenceId = Number(el.dataset.s);
   if (!marker.sentence(sentenceId)) return;
+  const index = Number(el.dataset.i);
   const state = press = {
     pointerId: event.pointerId,
     x: event.clientX,
     y: event.clientY,
     el,
     sentenceId,
-    index: Number(el.dataset.i),
+    index,
     fired: false,
     moved: false,
-    timer: 0,
+    holdTimer: 0,
+    fireTimer: 0,
   };
-  state.timer = setTimeout(() => {
+  if (el.classList.contains('jlpt-word')) setWordPress(sentenceId, index, true);
+  state.holdTimer = setTimeout(() => {
+    if (press !== state || state.moved || state.fired) return;
+    setWordPress(null, null, false);
+    setSentenceHolding(sentenceId, true);
+  }, HOLD_FEEDBACK_MS);
+  state.fireTimer = setTimeout(() => {
     if (press !== state || state.moved) return;
     state.fired = true;
+    setWordPress(null, null, false);
+    setSentenceHolding(null, false);
     closeWordCard();
-    fire('jlpt:select-sentence', {sentenceId});
+    fire('jlpt:select-sentence', {sentenceId, flash: true});
   }, LONG_PRESS_MS);
 }
 
@@ -99,7 +151,10 @@ function onPointerMove(event) {
   if (event.pointerType === 'mouse' && event.buttons === 0) return endPress();
   if (!press.fired && !press.moved && Math.hypot(event.clientX - press.x, event.clientY - press.y) > MOVE_TOLERANCE_PX) {
     press.moved = true;
-    clearTimeout(press.timer);
+    clearTimeout(press.holdTimer);
+    clearTimeout(press.fireTimer);
+    setWordPress(null, null, false);
+    setSentenceHolding(null, false);
   }
 }
 

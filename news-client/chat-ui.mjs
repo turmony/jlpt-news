@@ -251,3 +251,70 @@ export function bindSheetDrag(root, handle, layer, {wide, openPx = 60, closePx =
     document.removeEventListener?.('pointercancel', onPointerCancel);
   };
 }
+
+// ---- Material 3 entry/exit animation helpers (@starting-style + allow-discrete fallback) ----
+let discreteDisplaySupport;
+function canTransitionDisplay() {
+  if (discreteDisplaySupport !== undefined) return discreteDisplaySupport;
+  if (typeof window === 'undefined' || !window.CSS?.supports?.('transition-behavior', 'allow-discrete')
+      || !document?.body || typeof getComputedStyle !== 'function') {
+    return false;
+  }
+  const probe = document.createElement('div');
+  probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+  document.body.appendChild(probe);
+  getComputedStyle(probe).display;
+  probe.style.display = 'none';
+  discreteDisplaySupport = getComputedStyle(probe).display === 'block';
+  probe.remove();
+  return discreteDisplaySupport;
+}
+
+export function showAnimated(el) {
+  if (!el) return;
+  el.removeAttribute?.('data-closing');
+  el.hidden = false;
+}
+
+export function hideAnimated(el, {immediate = false} = {}) {
+  if (!el) return;
+  if (immediate || canTransitionDisplay() || typeof el.getAnimations !== 'function') {
+    el.removeAttribute?.('data-closing');
+    el.hidden = true;
+    return;
+  }
+  el.setAttribute('data-closing', '');
+  const animations = el.getAnimations();
+  if (!animations.length) {
+    el.removeAttribute('data-closing');
+    el.hidden = true;
+    return;
+  }
+  Promise.race([
+    Promise.allSettled(animations.map(a => a.finished)),
+    new Promise(r => setTimeout(r, 320)),
+  ]).then(() => {
+    if (el.hasAttribute('data-closing')) {
+      el.removeAttribute('data-closing');
+      el.hidden = true;
+    }
+  });
+}
+
+export function removeAnimated(el, {immediate = false} = {}) {
+  if (!el) return;
+  if (immediate || typeof el.getAnimations !== 'function') {
+    el.remove();
+    return;
+  }
+  el.setAttribute('data-closing', '');
+  const animations = el.getAnimations();
+  if (!animations.length) {
+    el.remove();
+    return;
+  }
+  Promise.race([
+    Promise.allSettled(animations.map(a => a.finished)),
+    new Promise(r => setTimeout(r, 240)),
+  ]).then(() => el.remove());
+}

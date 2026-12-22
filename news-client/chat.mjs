@@ -3,7 +3,7 @@
 // hide/switch until explicitly cleared or refreshed, and streams replies from POST /api/news/chat
 // with the entire news article as context.
 import {clientInfo, errorLine, progressLine, streamSSE} from './api.mjs';
-import {bindSheetDrag, node, roundNode, scriptBug, sendIcon, stopIcon} from './chat-ui.mjs';
+import {bindSheetDrag, hideAnimated, node, roundNode, scriptBug, sendIcon, showAnimated, stopIcon} from './chat-ui.mjs';
 import {blocksOf, findParts} from './marks.mjs';
 import {collectArticlePayload} from './preanalyze.mjs';
 
@@ -186,8 +186,8 @@ export function mountArticleChat(layer, marker, {site = null, onOpen = null, onV
     submitQuestion();
   });
 
-  const layout = () => {
-    const open = !root.hidden;
+  const layout = (forceOpen = null) => {
+    const open = forceOpen !== null ? forceOpen : (!root.hidden && !root.hasAttribute?.('data-closing'));
     layer.classList.toggle('panel-open', open);
     layer.classList.toggle('panel-wide', open && WIDE.matches);
     layer.classList.toggle('panel-full', open && root.classList.contains('is-full'));
@@ -326,25 +326,25 @@ export function mountArticleChat(layer, marker, {site = null, onOpen = null, onV
   }
 
   function open() {
-    if (!root.hidden) {
+    if (!root.hidden && !root.hasAttribute?.('data-closing')) {
       if (!COARSE.matches) input.focus?.({preventScroll: true});
       return;
     }
     onOpen?.();
-    root.hidden = false;
-    layout();
+    showAnimated(root);
+    layout(true);
     onVisibilityChange?.(true);
     scrollChatToBottom(false);
     if (!COARSE.matches) input.focus?.({preventScroll: true});
   }
 
-  function hide() {
-    if (root.hidden) return;
-    root.hidden = true;
+  function hide({immediate = false} = {}) {
+    if (root.hidden || root.hasAttribute?.('data-closing')) return;
     root.classList.remove('is-full', 'is-dragging');
     root.style.removeProperty('--sheet-height');
     layer.classList.remove('panel-dragging');
-    layout();
+    hideAnimated(root, {immediate});
+    layout(false);
     onVisibilityChange?.(false);
   }
 
@@ -356,12 +356,12 @@ export function mountArticleChat(layer, marker, {site = null, onOpen = null, onV
   }
 
   function toggle() {
-    if (root.hidden) open();
+    if (root.hidden || root.hasAttribute?.('data-closing')) open();
     else hide();
   }
 
   clearButton.addEventListener('click', clear);
-  closeButton.addEventListener('click', hide);
+  closeButton.addEventListener('click', () => hide());
 
   const onKeyDown = event => {
     if (event.key === 'Escape' && !root.hidden) hide();
@@ -386,10 +386,10 @@ export function mountArticleChat(layer, marker, {site = null, onOpen = null, onV
     hide,
     toggle,
     clear,
-    isOpen: () => !root.hidden,
+    isOpen: () => !root.hidden && !root.hasAttribute?.('data-closing'),
     destroy() {
       clear();
-      hide();
+      hide({immediate: true});
       cleanupDrag();
       document.removeEventListener?.('keydown', onKeyDown);
       WIDE.removeEventListener?.('change', onWideChange);

@@ -8,6 +8,7 @@ class FakeNode {
   constructor(tag) {
     this.tagName = tag.toUpperCase();
     this.className = '';
+    this.dataset = {};
     this.children = [];
     this.parentNode = null;
     this.attrs = new Map();
@@ -507,4 +508,38 @@ test('inflected single vocab match explicitly shows matched dictionary word in b
   showWordCard(tokenEl, inflectedToken, 1, 0, '面白くない。');
   await flush();
   assert.equal(layer.find(n => n.className === 'news-vocab-muted').textContent, '已忽略 · 面白い · N5（忽略池，不修改）');
+});
+
+test('word card renders shimmer skeleton while loading, sets directional placement, and highlights tapped word', async () => {
+  const highlighted = new Set();
+  const fakeSpan = {
+    classList: {
+      add(c) { highlighted.add(c); },
+      remove(c) { highlighted.delete(c); },
+    },
+  };
+  globalThis.document.querySelectorAll = sel => (sel === '.jlpt-t[data-s="5"][data-i="2"]' || sel === '.jlpt-card-merge' ? [fakeSpan] : []);
+
+  let resolveGloss;
+  globalThis.fetch = async url => {
+    if (url.endsWith('/api/news/gloss')) return new Promise(r => { resolveGloss = r; });
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: false, candidates: []});
+    throw new Error('unexpected ' + url);
+  };
+
+  showWordCard(tokenEl, {s: '散歩', r: 'さんぽ', l: '散歩', p: '名詞'}, 5, 2, '散歩する。');
+  const card = layer.find(n => n.className === 'news-card');
+  assert.equal(highlighted.has('jlpt-card-merge'), true, 'single tapped word highlighted on open');
+  assert.equal(card.dataset.placement, 'bottom');
+  assert.ok(card.find(n => n.className === 'news-meaning-skeleton'), 'shimmer skeleton shown while loading');
+  assert.equal(card.findAll(n => n.className.includes('news-skeleton-line')).length, 2);
+
+  await flush();
+  resolveGloss(jsonRes({meaning: '散步'}));
+  await flush(30);
+  assert.equal(card.find(n => n.className === 'news-meaning-skeleton'), null);
+  assert.equal(card.find(n => n.className === 'news-card-meaning-text').textContent, '散步');
+
+  closeWordCard();
+  assert.equal(highlighted.has('jlpt-card-merge'), false, 'highlight cleared on close');
 });

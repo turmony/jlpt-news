@@ -12,14 +12,30 @@ import {mountWordCard} from './wordcard.mjs';
 import {mountPanel} from './panel.mjs';
 import {mountArticleChat} from './chat.mjs';
 
-// The page's own DOM cannot be styled from the shadow root: the selected sentence (.jlpt-sel, pale
-// yellow) and word-card merge highlight are styled from the page's <head>.
+// The page's own DOM cannot be styled from the shadow root: word press state, active word card
+// highlight, long-press sentence charging and selected sentence highlight are styled from <head>.
 // While the bottom sheet is open (panel.mjs / chat.mjs) the page can scroll its end above the sheet.
 const PAGE_CSS = parts => `${parts} { -webkit-user-select: none; user-select: none; -webkit-touch-callout: none }
-.jlpt-t { -webkit-tap-highlight-color: transparent }
+.jlpt-t { -webkit-tap-highlight-color: transparent; border-radius: 3px; transition: background-color 180ms cubic-bezier(0.2, 0, 0, 1) }
+.jlpt-press { background: rgba(26, 115, 232, 0.14); transition-duration: 60ms }
+.jlpt-card-merge { background: rgba(26, 115, 232, 0.18) }
+@keyframes jlpt-hold-charge {
+  0% { background-color: rgba(255, 243, 176, 0.24) }
+  100% { background-color: rgba(255, 235, 138, 0.88) }
+}
+@keyframes jlpt-sel-confirm {
+  0% { background-color: #ffe57f }
+  100% { background-color: #fff3b0 }
+}
+.jlpt-holding { animation: jlpt-hold-charge 280ms cubic-bezier(0.2, 0, 0, 1) forwards }
 .jlpt-sel { background: #fff3b0 }
-.jlpt-card-merge { background: rgba(26, 115, 232, 0.22); border-radius: 3px }
-html[data-jlpt-panel="sheet"] { padding-bottom: calc(55vh + 48px) }`;
+.jlpt-sel.jlpt-sel-flash { animation: jlpt-sel-confirm 260ms cubic-bezier(0.05, 0.7, 0.1, 1) }
+html[data-jlpt-panel="sheet"] { padding-bottom: calc(55vh + 48px) }
+@media (prefers-reduced-motion: reduce) {
+  .jlpt-t { transition: none }
+  .jlpt-holding { animation: none; background-color: rgba(255, 243, 176, 0.6) }
+  .jlpt-sel.jlpt-sel-flash { animation: none }
+}`;
 
 const STATES = {tokenizing: '分词中', ready: '就绪', error: '出错'};
 
@@ -73,10 +89,10 @@ if (!site) {
     onToggleChat: () => articleChat?.toggle(),
   });
   mountWordCard(layer);
-  panel = mountPanel(layer, marker, {onOpen: () => articleChat?.hide()});
+  panel = mountPanel(layer, marker, {onOpen: () => articleChat?.hide({immediate: true})});
   articleChat = mountArticleChat(layer, marker, {
     site,
-    onOpen: () => panel?.close(),
+    onOpen: () => panel?.close({immediate: true}),
     onVisibilityChange: open => dock?.setChatOpen(open),
   });
   mountReader(marker, () => marker.roots);
