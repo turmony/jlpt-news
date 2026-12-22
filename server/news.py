@@ -20,9 +20,11 @@ from .news_jobs import ClientGone, JobBoard
 from .news_preanalyze import PreanalyzeManager
 from .news_prompts import (
     ANALYSIS_TEMPLATE,
+    MAX_CHAT_HISTORY_ROUNDS,
     MAX_HISTORY_ROUNDS,
     PRINCIPLES,
     analysis_messages,
+    article_chat_messages,
     ask_messages,
     gloss_messages,
     vocab_rank_messages,
@@ -38,6 +40,11 @@ PING_GAP = 0.5
 MAX_QUESTION = 500
 MAX_HISTORY_TEXT = 4000
 MAX_ANALYSIS = 20000
+MAX_CHAT_TITLE = 200
+MAX_CHAT_PARAGRAPHS = 200
+MAX_CHAT_ARTICLE_CHARS = 30000
+MAX_CHAT_QUESTION = 2000
+MAX_CHAT_HISTORY_TEXT = 8000
 MAX_PARAGRAPHS = 200        # per tokenize request
 MAX_CHARS = 20000           # in all paragraphs of one tokenize request
 MAX_PARAGRAPH = 4000        # a paragraph sent with an analysis or follow-up
@@ -764,6 +771,44 @@ class NewsService:
         history = [{'q': h['q'], 'a': h['a']} for h in history[-MAX_HISTORY_ROUNDS:]]
         return paragraph, tokens, start, end, analysis, history, question.strip(), context
 
+    def chat_args(self, data):
+        title = data.get('title')
+        if title is None:
+            title = ''
+        if not isinstance(title, str) or len(title) > MAX_CHAT_TITLE:
+            raise client_error('文章标题无效')
+        paragraphs = data.get('paragraphs')
+        if not isinstance(paragraphs, list) or not 1 <= len(paragraphs) <= MAX_CHAT_PARAGRAPHS:
+            raise client_error('文章正文无效')
+        cleaned_paragraphs = []
+        total_chars = 0
+        for p in paragraphs:
+            if not isinstance(p, str):
+                raise client_error('文章正文无效')
+            text = p.strip()
+            if not text:
+                continue
+            if len(text) > MAX_CHAT_ARTICLE_CHARS:
+                raise client_error('文章正文超过 %d 字' % MAX_CHAT_ARTICLE_CHARS)
+            total_chars += len(text)
+            if total_chars > MAX_CHAT_ARTICLE_CHARS:
+                raise client_error('文章正文超过 %d 字' % MAX_CHAT_ARTICLE_CHARS)
+            cleaned_paragraphs.append(text)
+        if not cleaned_paragraphs:
+            raise client_error('文章正文无效')
+        history = data.get('history') or []
+        if not isinstance(history, list):
+            raise client_error('对话记录无效')
+        for item in history:
+            if not isinstance(item, dict) or not all(
+                    isinstance(item.get(k), str) and len(item[k]) <= MAX_CHAT_HISTORY_TEXT for k in ('q', 'a')):
+                raise client_error('对话记录无效')
+        question = data.get('question')
+        if not isinstance(question, str) or not question.strip() or len(question) > MAX_CHAT_QUESTION:
+            raise client_error('问题为空或超过 %d 字' % MAX_CHAT_QUESTION)
+        history = [{'q': h['q'], 'a': h['a']} for h in history[-MAX_CHAT_HISTORY_ROUNDS:]]
+        return title.strip(), '\n'.join(cleaned_paragraphs), history, question.strip()
+
     @staticmethod
     def job_name(data):
         job = data.get('job')
@@ -1019,6 +1064,20 @@ class NewsService:
             messages = ask_messages(
                 sentence, selection, analysis_text, history[-MAX_HISTORY_ROUNDS:], question, context=context,
             )
+            with self._slot(emit):
+                self._progress(emit, 'model', '等待模型回应…')
+                self._stream(hub, model, messages, effort, on_text, emit, provider=provider)
+            emit('done', {})
+
+    def chat(self, title, article, history, question, emit=None):
+        with _located('全文对话'):
+            provider, hub, model, effort = self._model()
+
+            def on_text(chunk):
+                emit('delta', {'text': chunk})
+                return True
+
+            messages = article_chat_messages(title, article, history[-MAX_CHAT_HISTORY_ROUNDS:], question)
             with self._slot(emit):
                 self._progress(emit, 'model', '等待模型回应…')
                 self._stream(hub, model, messages, effort, on_text, emit, provider=provider)

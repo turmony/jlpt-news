@@ -262,6 +262,9 @@ def create_server(app, address):
                 if path == '/ask' and post:
                     args = svc.ask_args(body())
                     return self.job_sse(lambda emit: svc.ask(*args, emit=emit))
+                if path == '/chat' and post:
+                    args = svc.chat_args(body())
+                    return self.job_sse(lambda emit: svc.chat(*args, emit=emit))
                 if path == '/resume' and post:
                     job, seen = svc.resume_args(body())
                     self.sse_headers(job.id)

@@ -11,6 +11,7 @@ import {createPreanalyzer} from './preanalyze.mjs';
 import {mountReader} from './reader.mjs';
 import {mountWordCard} from './wordcard.mjs';
 import {mountPanel} from './panel.mjs';
+import {mountArticleChat} from './chat.mjs';
 
 // The page's own DOM cannot be styled from the shadow root: the selected sentence (.jlpt-sel, pale
 // yellow) and the selected part (.jlpt-part, deeper yellow) are styled from the page's <head>; grey while
@@ -60,6 +61,8 @@ if (!site) {
   let marker;
   let dock;
   let preanalyzer;
+  let panel;
+  let articleChat;
   marker = new Marker(site, {
     onStatus: status => {
       dock?.setStatus(status);
@@ -69,10 +72,19 @@ if (!site) {
   });
   const logStatus = statusLogger(marker); // onStatus is first called by marker.start()
   preanalyzer = createPreanalyzer(marker, {onChange: state => dock?.setPreanalyze(state)});
-  dock = mountDock(layer, {onRetokenize: () => marker.retokenize(), preanalyzer});
+  dock = mountDock(layer, {
+    onRetokenize: () => marker.retokenize(),
+    preanalyzer,
+    onToggleChat: () => articleChat?.toggle(),
+  });
   mountWordCard(layer);
   mountLoupe(layer);
-  mountPanel(layer, marker);
+  panel = mountPanel(layer, marker, {onOpen: () => articleChat?.hide()});
+  articleChat = mountArticleChat(layer, marker, {
+    site,
+    onOpen: () => panel?.close(),
+    onVisibilityChange: open => dock?.setChatOpen(open),
+  });
   mountReader(marker, () => marker.roots);
   // The page itself is left alone until `load`, or until it is parsed for a site with wrap: 'parsed' (see marks.mjs); the style goes in with the marks.
   const style = () => injectPageStyle(PAGE_CSS(site.parts.join(', ')));

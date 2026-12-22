@@ -20,6 +20,7 @@
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
 import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
+import {bindSheetDrag, node, roundNode, scriptBug, sendIcon, stopIcon} from './chat-ui.mjs';
 import {articleContextFor, paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
 
@@ -30,146 +31,6 @@ const MAX_HISTORY_TEXT = 4000;
 const MAX_ANALYSIS = 20000;
 const WIDE = matchMedia('(min-width: 900px) and (orientation: landscape)');
 const COARSE = matchMedia('(pointer: coarse)');
-const OPEN_PX = 60;  // upward drag on the handle that opens the sheet to full screen
-const CLOSE_PX = 80; // downward drag that closes it (or, from full screen, returns it to half height)
-const SVG_NS = 'http://www.w3.org/2000/svg';
-
-function node(tag, className, text) {
-  const element = document.createElement(tag);
-  if (className) element.className = className;
-  if (text !== undefined) element.textContent = text;
-  return element;
-}
-
-function svg(className, viewBox, build) {
-  const el = document.createElementNS(SVG_NS, 'svg');
-  if (className) el.setAttribute('class', className);
-  el.setAttribute('viewBox', viewBox);
-  el.setAttribute('aria-hidden', 'true');
-  el.setAttribute('focusable', 'false');
-  build(el);
-  return el;
-}
-
-function svgEl(tag, attrs) {
-  const el = document.createElementNS(SVG_NS, tag);
-  for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-  return el;
-}
-
-let sparkleSeq = 0;
-function sparkleIcon() {
-  const gid = `jlpt-sp-${++sparkleSeq}`;
-  return svg('news-chat-sparkle', '0 0 24 24', root => {
-    const defs = svgEl('defs', {});
-    const grad = svgEl('linearGradient', {id: gid, x1: '0%', y1: '0%', x2: '100%', y2: '100%'});
-    grad.append(
-      svgEl('stop', {offset: '0%', 'stop-color': 'var(--chat-sparkle-1)'}),
-      svgEl('stop', {offset: '100%', 'stop-color': 'var(--chat-sparkle-2)'}),
-    );
-    defs.append(grad);
-    root.append(
-      defs,
-      svgEl('path', {
-        d: 'M12 2C12.8 7.5 16.5 11.2 22 12C16.5 12.8 12.8 16.5 12 22C11.2 16.5 7.5 12.8 2 12C7.5 11.2 11.2 7.5 12 2Z',
-        fill: `url(#${gid})`,
-      }),
-    );
-  });
-}
-
-function sendIcon() {
-  return svg('news-icon-send', '0 0 24 24', root => {
-    root.append(svgEl('path', {
-      d: 'M12 19V5M5 12l7-7 7 7',
-      fill: 'none',
-      stroke: 'currentColor',
-      'stroke-width': '2.2',
-      'stroke-linecap': 'round',
-      'stroke-linejoin': 'round',
-    }));
-  });
-}
-
-function stopIcon() {
-  return svg('news-icon-stop', '0 0 24 24', root => {
-    root.append(svgEl('rect', {x: '6.5', y: '6.5', width: '11', height: '11', rx: '2.5', fill: 'currentColor'}));
-  });
-}
-
-function copyIcon() {
-  return svg('news-icon-copy', '0 0 24 24', root => {
-    root.append(
-      svgEl('rect', {
-        x: '9', y: '9', width: '11', height: '11', rx: '2',
-        fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8',
-      }),
-      svgEl('path', {
-        d: 'M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1',
-        fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round',
-      }),
-    );
-  });
-}
-
-function checkIcon() {
-  return svg('news-icon-check', '0 0 24 24', root => {
-    root.append(svgEl('path', {
-      d: 'M5 12.5l4.5 4.5L19 7.5',
-      fill: 'none', stroke: 'currentColor', 'stroke-width': '2.1',
-      'stroke-linecap': 'round', 'stroke-linejoin': 'round',
-    }));
-  });
-}
-
-function legacyCopy(text) {
-  const previousFocus = document.activeElement;
-  const field = Object.assign(document.createElement('textarea'), {value: text});
-  field.setAttribute('readonly', '');
-  field.style.cssText = 'position:fixed;inset-block-start:0;opacity:0';
-  document.body.append(field);
-  field.select();
-  try {
-    return document.execCommand('copy');
-  } finally {
-    field.remove();
-    previousFocus?.focus?.({preventScroll: true});
-  }
-}
-
-const copyTimers = new WeakMap();
-let lastCopyMessage = '';
-
-async function copyAnswer(button, tip, getText) {
-  const text = (getText() || '').trim();
-  if (!text) return;
-  let ok = false;
-  try {
-    if (navigator.clipboard && typeof navigator.clipboard.writeText === 'function') {
-      await navigator.clipboard.writeText(text);
-      ok = true;
-    } else {
-      ok = legacyCopy(text);
-    }
-  } catch {
-    try { ok = legacyCopy(text); } catch { ok = false; }
-  }
-  clearTimeout(copyTimers.get(button));
-  button.removeAttribute('data-copied');
-  button.removeAttribute('data-failed');
-  let message = ok ? '已复制' : '复制失败';
-  if (message === lastCopyMessage) message += '\u00A0';
-  lastCopyMessage = message;
-  tip.textContent = '';
-  void button.offsetWidth;
-  button.setAttribute(ok ? 'data-copied' : 'data-failed', '');
-  requestAnimationFrame(() => { tip.textContent = message; });
-  copyTimers.set(button, setTimeout(() => {
-    button.removeAttribute('data-copied');
-    button.removeAttribute('data-failed');
-    tip.textContent = '';
-  }, 1800));
-}
 
 function section(name, label) {
   const element = node('section', `news-panel-section ${name}`);
@@ -186,12 +47,6 @@ function clientTzOffsetMin() {
 
 function grammarFailureInfo(error, path) {
   if (error instanceof NewsFailure) return error.info;
-  return clientInfo(`脚本出错：${error?.message || error}`, path);
-}
-
-// A failure of the script's own code (streamSSE rejects when a handler throws).
-function scriptBug(error, path) {
-  console.error(error);
   return clientInfo(`脚本出错：${error?.message || error}`, path);
 }
 
@@ -237,7 +92,7 @@ function voiceItem(data) {
   return item;
 }
 
-export function mountPanel(layer, marker) {
+export function mountPanel(layer, marker, {onOpen = null} = {}) {
   // ---- Skeleton ----
   const root = node('div', 'news-panel');
   root.hidden = true;
@@ -641,41 +496,6 @@ export function mountPanel(layer, marker) {
   }
 
   // ---- Questions (Gemini-style conversation) ----
-  function roundNode(question, initialAnswer = '') {
-    const round = node('div', 'news-chat-round');
-    const qRow = node('div', 'news-chat-q-row');
-    qRow.append(node('div', 'news-chat-q', question));
-
-    const replyWrap = node('div', 'news-chat-reply');
-    const avatar = node('div', 'news-chat-avatar');
-    avatar.append(sparkleIcon());
-    const content = node('div', 'news-chat-body');
-    const answer = node('div', 'news-chat-a');
-    const text = node('span', 'news-chat-text', initialAnswer);
-    answer.append(text);
-    answer.hidden = !initialAnswer;
-
-    const actions = node('div', 'news-chat-actions');
-    const copyWrap = node('span', 'news-chat-copy-wrap');
-    const copyBtn = node('button', 'news-chat-copy');
-    copyBtn.type = 'button';
-    copyBtn.setAttribute('aria-label', '复制回答');
-    copyBtn.append(copyIcon(), checkIcon());
-    const copyTip = node('span', 'news-chat-copy-tip');
-    copyTip.setAttribute('role', 'status');
-    copyBtn.addEventListener('click', () => copyAnswer(copyBtn, copyTip, () => text.textContent));
-    copyWrap.append(copyBtn, copyTip);
-    const stopTag = node('span', 'news-chat-stopped', '已停止生成');
-    stopTag.hidden = true;
-    actions.append(copyWrap, stopTag);
-    actions.hidden = !initialAnswer;
-
-    content.append(answer, actions);
-    replyWrap.append(avatar, content);
-    round.append(qRow, replyWrap);
-    return {round, content, answer, text, actions, stopTag};
-  }
-
   function renderChat() {
     chatList.replaceChildren(...state.history.map(({q, a, stopped}) => {
       const {round, stopTag} = roundNode(q, a);
@@ -854,6 +674,7 @@ export function mountPanel(layer, marker) {
 
   function show() {
     const opening = root.hidden;
+    if (opening) onOpen?.();
     root.hidden = false;
     layout();
     if (opening && !WIDE.matches) reveal();
@@ -905,40 +726,9 @@ export function mountPanel(layer, marker) {
   });
 
   // ---- Bottom sheet: drag the handle up to full screen, down to half height or closed ----
-  let sheetDrag = null; // {pointerId, y, height, full}
-  const dragging = on => {
-    root.classList.toggle('is-dragging', on);
-    layer.classList.toggle('panel-dragging', on);
-  };
-
-  handle.addEventListener('pointerdown', event => {
-    if (WIDE.matches || !event.isPrimary || (event.pointerType === 'mouse' && event.button !== 0)) return;
-    event.preventDefault();
-    sheetDrag = {pointerId: event.pointerId, y: event.clientY, height: root.getBoundingClientRect().height, full: root.classList.contains('is-full')};
-    dragging(true);
-  });
-  document.addEventListener('pointermove', event => {
-    if (!sheetDrag || event.pointerId !== sheetDrag.pointerId) return;
-    event.preventDefault();
-    const height = Math.max(0, Math.min(innerHeight, sheetDrag.height - (event.clientY - sheetDrag.y)));
-    root.style.setProperty('--sheet-height', `${height}px`);
-  });
-  function endSheetDrag(event, cancelled) {
-    if (!sheetDrag || event.pointerId !== sheetDrag.pointerId) return;
-    const {y, height, full} = sheetDrag;
-    sheetDrag = null;
-    dragging(false);
-    root.style.removeProperty('--sheet-height');
-    if (cancelled) return;
-    const moved = event.clientY - y;
-    if (!full && moved <= -OPEN_PX) root.classList.add('is-full');
-    else if (moved >= CLOSE_PX && (!full || height - moved < innerHeight * 0.35)) return closePanel();
-    else if (full && moved >= CLOSE_PX) root.classList.remove('is-full');
-    layout();
-  }
-  document.addEventListener('pointerup', event => endSheetDrag(event, false));
-  document.addEventListener('pointercancel', event => endSheetDrag(event, true));
+  bindSheetDrag(root, handle, layer, {wide: WIDE, onClose: closePanel, onLayout: layout});
   WIDE.addEventListener?.('change', () => {
+    if (root.hidden) return;
     root.classList.remove('is-full');
     layout();
   });

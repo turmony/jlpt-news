@@ -158,7 +158,7 @@ class AccessTests(NewsHTTPBase):
         for path in ('/api/news/tokenize', '/api/news/analyze', '/api/news/gloss', '/api/news/settings'):
             self.assertEqual(self.request(path, {}).status, 401)
         self.login()
-        for path in ('/api/news/tokenize', '/api/news/analyze', '/api/news/ask', '/api/news/settings'):
+        for path in ('/api/news/tokenize', '/api/news/analyze', '/api/news/ask', '/api/news/chat', '/api/news/settings'):
             self.assertEqual(self.request(path, {}, origin='https://evil.example').status, 403)
         self.assertEqual(self.json('/api/news/models')['selected'], 'DeepSeek-Flash')
 
@@ -865,6 +865,83 @@ class UnitTests(unittest.TestCase):
             stop.set()
             thread.join(1)
         self.assertGreaterEqual(len(calls), 3)
+
+
+class ArticleChatTests(NewsHTTPBase):
+    def test_article_chat_streams_full_article_context_and_multi_turn_history(self):
+        self.use(script=[
+            ('chunks', ['第一段讲了', '春天的散步。'], 0),
+            ('chunks', ['当然可以继续聊。'], 0),
+        ])
+        self.login()
+        body = {
+            'title': '（窓）春の風',
+            'paragraphs': ['第一段落の内容です。', '第二段落の詳しい話です。'],
+            'history': [],
+            'question': '总结一下这篇文章',
+        }
+        events = self.sse('/api/news/chat', body)
+        self.assertEqual([d['text'] for n, d in events if n == 'delta'], ['第一段讲了', '春天的散步。'])
+        self.assertEqual(events[-1], ('done', {}))
+
+        sent = self.fake.requests[0]['messages']
+        self.assertEqual(sent[0]['role'], 'system')
+        self.assertIn('（窓）春の風', sent[0]['content'])
+        self.assertIn('<article>\n第一段落の内容です。\n第二段落の詳しい話です。\n</article>', sent[0]['content'])
+        self.assertNotIn('日语老师', sent[0]['content'])
+        self.assertEqual(sent[-1], {'role': 'user', 'content': '总结一下这篇文章'})
+
+        # Multi-turn history caps at 12 rounds (keeping the latest 12).
+        long_history = [{'q': f'Q{i}', 'a': f'A{i}'} for i in range(15)]
+        events2 = self.sse('/api/news/chat', {
+            'title': '（窓）春の風',
+            'paragraphs': ['第一段落の内容です。'],
+            'history': long_history,
+            'question': '最新问题',
+        })
+        self.assertEqual([d['text'] for n, d in events2 if n == 'delta'], ['当然可以继续聊。'])
+        sent2 = self.fake.requests[1]['messages']
+        # system + 12*(user+assistant) + current user = 26 messages
+        self.assertEqual(len(sent2), 26)
+        self.assertEqual(sent2[1], {'role': 'user', 'content': 'Q3'})
+        self.assertEqual(sent2[-1], {'role': 'user', 'content': '最新问题'})
+
+    def test_article_chat_validation_and_cors(self):
+        site = 'https://news.yahoo.co.jp'
+        self.config['news_sites'] = [
+            {'name': '雅虎新闻', 'origin': site, 'match': site + '/articles/*',
+             'path': '^/articles/[0-9a-f]+$', 'parts': ['h1']},
+        ]
+        self.use(script=[('chunks', ['CORS OK'], 0)])
+        self.login()
+
+        bad_bodies = [
+            {'paragraphs': [], 'question': '你好'},
+            {'paragraphs': ['   '], 'question': '你好'},
+            {'paragraphs': ['a' * 30001], 'question': '你好'},
+            {'paragraphs': ['正文'], 'question': '   '},
+            {'paragraphs': ['正文'], 'question': 'q' * 2001},
+            {'title': 't' * 201, 'paragraphs': ['正文'], 'question': '你好'},
+            {'paragraphs': ['正文'], 'history': [{'q': 1, 'a': 'ok'}], 'question': '你好'},
+        ]
+        for bad in bad_bodies:
+            err = self.json('/api/news/chat', bad, status=400)['error']
+            self.assertEqual(err['stage'], 'client', bad)
+
+        # Listed news origin can call /api/news/chat without cookie via CORS.
+        conn = http.client.HTTPConnection('127.0.0.1', self.port, timeout=10)
+        self.addCleanup(conn.close)
+        conn.request(
+            'POST', '/api/news/chat',
+            json.dumps({'title': 'T', 'paragraphs': ['本文'], 'history': [], 'question': 'Hi'}),
+            {'Content-Type': 'application/json', 'Origin': site},
+        )
+        resp = conn.getresponse()
+        raw = resp.read()
+        self.assertEqual(resp.status, 200, raw)
+        self.assertEqual(resp.getheader('Access-Control-Allow-Origin'), site)
+        events = self.parse_events(raw)
+        self.assertEqual([d['text'] for n, d in events if n == 'delta'], ['CORS OK'])
 
 
 if __name__ == '__main__':

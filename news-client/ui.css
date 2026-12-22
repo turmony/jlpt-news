@@ -145,6 +145,44 @@
   pointer-events: none;
 }
 .news-dock > * { pointer-events: auto; }
+.news-dock-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.news-dock-chat {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  height: 44px;
+  padding: 0 14px;
+  border: 1px solid var(--line);
+  border-radius: 999px;
+  background: var(--surface);
+  -webkit-backdrop-filter: var(--blur);
+  backdrop-filter: var(--blur);
+  color: var(--text);
+  font: inherit;
+  font-size: 14px;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+  box-shadow: var(--shadow-s);
+  cursor: pointer;
+  white-space: nowrap;
+  transition: transform 0.12s ease, box-shadow 0.12s ease, border-color 0.14s ease, color 0.14s ease, background-color 0.14s ease;
+}
+.news-dock-chat:active { transform: scale(0.96); }
+.news-dock-chat[aria-expanded="true"] {
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.news-icon-chat {
+  flex: 0 0 auto;
+  width: 17px;
+  height: 17px;
+  display: block;
+}
 .news-dock-button {
   --dot: var(--ok);
   display: inline-flex;
@@ -793,6 +831,56 @@
   font-size: 24px;
   line-height: 1;
   cursor: pointer;
+}
+/* Full-article chat drawer header & empty-start chat body (chat.mjs). */
+.news-article-chat-head {
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 6px max(6px, env(safe-area-inset-right)) 0 max(18px, env(safe-area-inset-left));
+  border-bottom: 1px solid var(--line);
+}
+.news-article-chat .news-panel-handle::before { top: 6px; }
+.news-article-chat-title {
+  position: relative;
+  z-index: 1;
+  margin: 0;
+  font-size: 15px;
+  font-weight: 600;
+  color: var(--text);
+  pointer-events: none;
+}
+.news-article-chat-actions {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+}
+.news-article-chat-clear {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-inline-size: 44px;
+  min-block-size: 36px;
+  padding: 4px 10px;
+  border: 0;
+  border-radius: 999px;
+  background: transparent;
+  color: var(--muted);
+  font-size: 13px;
+  font-weight: 600;
+  cursor: pointer;
+  transition: background-color 0.14s ease, color 0.14s ease;
+}
+.news-article-chat-clear:hover { background: var(--tint); color: var(--text); }
+.news-article-chat-clear:active { background: var(--accent-soft); color: var(--accent-ink); }
+.news-article-chat-clear[hidden] { display: none; }
+.news-article-chat-body {
+  padding-top: 14px;
+}
+@media (pointer: coarse) {
+  .news-article-chat-clear { min-block-size: 44px; }
 }
 .news-panel-body {
   flex: 1 1 auto;

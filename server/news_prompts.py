@@ -67,6 +67,7 @@ VOCAB_RANK_TEMPLATE = '''<rank>
 </rank>'''
 
 MAX_HISTORY_ROUNDS = 6
+MAX_CHAT_HISTORY_ROUNDS = 12
 
 
 def vocab_rank_messages(sentence, surface, pos, candidates):
@@ -114,6 +115,19 @@ def ask_messages(sentence, selection, analysis_text, history, question, context=
         lines += ['', '已给出的分析：', analysis_text]
     msgs = [{'role': 'system', 'content': '\n'.join(lines)}]
     for item in (history or [])[-MAX_HISTORY_ROUNDS:]:
+        msgs.append({'role': 'user', 'content': item['q']})
+        msgs.append({'role': 'assistant', 'content': item['a']})
+    msgs.append({'role': 'user', 'content': question})
+    return msgs
+
+
+def article_chat_messages(title, article, history, question):
+    lines = ['以下是一篇新闻全文，请将其作为对话上下文与用户自由交流。']
+    if title:
+        lines += ['', '标题：', title]
+    lines += ['', '<article>', article, '</article>']
+    msgs = [{'role': 'system', 'content': '\n'.join(lines)}]
+    for item in (history or [])[-MAX_CHAT_HISTORY_ROUNDS:]:
         msgs.append({'role': 'user', 'content': item['q']})
         msgs.append({'role': 'assistant', 'content': item['a']})
     msgs.append({'role': 'user', 'content': question})

@@ -4,6 +4,7 @@
 // theme.mjs), the error lines and 重新分词. Lives in the
 // <jlpt-news> shadow root's layer.
 import {clientInfo, errorLine, getJSON, NewsFailure, postJSON} from './api.mjs';
+import {chatIcon} from './chat-ui.mjs';
 import {getThemeMode, onThemeMode, setThemeMode} from './theme.mjs';
 
 const LABELS = {tokenizing: '分词中…', ready: '就绪', error: '出错'};
@@ -491,8 +492,8 @@ function preanalyzeSection(preanalyzer) {
   return {box, render};
 }
 
-// -> {setStatus({state, errors}), setPreanalyze(state)}
-export function mountDock(layer, {onRetokenize, preanalyzer = null}) {
+// -> {setStatus({state, errors}), setPreanalyze(state), setChatOpen(open)}
+export function mountDock(layer, {onRetokenize, preanalyzer = null, onToggleChat = null}) {
   const dock = node('div', 'news-dock');
   const menu = node('div', 'news-dock-menu');
   menu.hidden = true;
@@ -503,9 +504,24 @@ export function mountDock(layer, {onRetokenize, preanalyzer = null}) {
   retokenize.type = 'button';
   retokenize.addEventListener('click', () => onRetokenize());
   menu.append(...[model.row, themeRow(), preanalyzeUi?.box, errors, retokenize].filter(Boolean));
+  const bar = node('div', 'news-dock-bar');
+  let chatButton = null;
+  if (onToggleChat) {
+    chatButton = node('button', 'news-dock-chat');
+    chatButton.type = 'button';
+    chatButton.setAttribute('aria-expanded', 'false');
+    chatButton.setAttribute('aria-label', '全文对话');
+    chatButton.append(chatIcon(), node('span', '', '全文对话'));
+    chatButton.addEventListener('click', () => {
+      if (!menu.hidden) setMenuOpen(false);
+      onToggleChat();
+    });
+    bar.append(chatButton);
+  }
   const button = node('button', 'news-dock-button');
   button.type = 'button';
   button.setAttribute('aria-expanded', 'false');
+  bar.append(button);
 
   let markerStatus = {state: 'tokenizing', errors: []};
   let preanalyzeState = preanalyzer ? preanalyzer.getState() : null;
@@ -553,7 +569,7 @@ export function mountDock(layer, {onRetokenize, preanalyzer = null}) {
   document.addEventListener('keydown', event => {
     if (event.key === 'Escape' && !menu.hidden) setMenuOpen(false);
   });
-  dock.append(menu, button);
+  dock.append(menu, bar);
   layer.append(dock);
   renderButton();
 
@@ -567,6 +583,9 @@ export function mountDock(layer, {onRetokenize, preanalyzer = null}) {
       preanalyzeState = nextState;
       preanalyzeUi?.render(nextState);
       renderButton();
+    },
+    setChatOpen(open) {
+      chatButton?.setAttribute('aria-expanded', String(Boolean(open)));
     },
   };
 }
