@@ -219,11 +219,15 @@ function lookupGloss(state, meaning) {
 
 // ---- JLPT vocab-book integration (jlpt-vocab-pwa via /api/news/vocab/*) ----
 
+function singleCandidateTag(item, token) {
+  const diffWord = item.word && item.word !== token?.s;
+  return diffWord ? `${item.word} · ${item.level}` : item.level;
+}
+
 function singleActionLabel(item, token) {
   const status = item.state?.status ?? STATUS_UNSEEN;
   const lapse = item.state?.lapse_count ?? 0;
-  const diffWord = item.word && item.word !== token.s && item.word !== token.l;
-  const tag = diffWord ? `${item.word} · ${item.level}` : item.level;
+  const tag = singleCandidateTag(item, token);
   if (status === STATUS_MASTERED) return `已掌握 (${tag}) · 改为错词`;
   if (status === STATUS_MISTAKE) return `已在错词 (${tag} ✕${lapse}) · 再记一次忘`;
   return `加入错词 · ${tag}`;
@@ -306,14 +310,15 @@ async function commitUndo(state, item) {
 function renderSingleCandidate(state, item) {
   const wrap = node('div', 'news-vocab-single');
   const status = item.state?.status ?? STATUS_UNSEEN;
+  const tag = singleCandidateTag(item, state.token);
 
   if (status === STATUS_IGNORED) {
-    wrap.append(node('div', 'news-vocab-muted', `已忽略 · ${item.level}（忽略池，不修改）`));
+    wrap.append(node('div', 'news-vocab-muted', `已忽略 · ${tag}（忽略池，不修改）`));
   } else if (item.undo) {
     const row = node('div', 'news-vocab-done');
     const lapse = item.state?.lapse_count ?? 1;
     const prevStatus = item.undo.prev?.status;
-    const label = prevStatus === STATUS_MISTAKE ? `已再记忘 · ${item.level} ✕${lapse}` : `已加入错词 · ${item.level} ✕${lapse}`;
+    const label = prevStatus === STATUS_MISTAKE ? `已再记忘 · ${tag} ✕${lapse}` : `已加入错词 · ${tag} ✕${lapse}`;
     row.append(node('span', 'news-vocab-done-text', label));
     const undoBtn = node('button', 'news-vocab-undo', item.busy ? '撤销中…' : '撤销');
     undoBtn.type = 'button';

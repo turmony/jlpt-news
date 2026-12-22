@@ -433,3 +433,76 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：面白い（おもしろい）');
   assert.deepEqual(glossCalls.at(-1), {lemma: '面白い', reading: 'おもしろい', pos: '形容詞'});
 });
+
+test('inflected single vocab match explicitly shows matched dictionary word in button, done bar, and ignored state', async () => {
+  const inflectedToken = {s: '面白く', r: 'おもしろく', l: '面白い', lr: 'おもしろい', p: '形容詞', a: '4', t: true};
+  const makeCandidate = (status, lapse_count = 0) => ({
+    id: 'id-omoshiroi', level: 'N5', word: '面白い', reading: 'おもしろい', pos: 'イ形', brief: '有趣',
+    state: {status, lapse_count, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 10},
+  });
+
+  // 1) Unseen -> click forget -> done bar also names 面白い
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '有趣；好玩'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: true, candidates: [makeCandidate(0, 0)]});
+    if (url.endsWith('/api/news/vocab/forget')) {
+      return jsonRes({
+        note_guid: 'id-omoshiroi', ignored: false,
+        state: {status: 1, lapse_count: 1, streak: 0, last_reviewed_at: 100, last_scored_at: 100, updated_at: 100},
+        undo: {note_guid: 'id-omoshiroi', target_log_id: 'log-o1', action_updated_at: 100,
+          prev: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null}},
+      });
+    }
+    throw new Error('unexpected ' + url);
+  };
+  showWordCard(tokenEl, inflectedToken, 1, 0, '面白くない。');
+  await flush();
+  let btn = layer.find(n => n.className.includes('news-vocab-btn'));
+  assert.equal(btn.textContent, '加入错词 · 面白い · N5');
+  btn.click();
+  await flush(30);
+  assert.equal(layer.find(n => n.className === 'news-vocab-done-text').textContent, '已加入错词 · 面白い · N5 ✕1');
+
+  // 2) Mastered -> shows 面白い · N5
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '有趣；好玩'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: true, candidates: [makeCandidate(2, 0)]});
+    throw new Error('unexpected ' + url);
+  };
+  showWordCard(tokenEl, inflectedToken, 1, 0, '面白くない。');
+  await flush();
+  btn = layer.find(n => n.className.includes('news-vocab-btn'));
+  assert.equal(btn.textContent, '已掌握 (面白い · N5) · 改为错词');
+
+  // 3) Mistake -> shows 面白い · N5 and done bar shows 已再记忘 · 面白い · N5
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '有趣；好玩'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: true, candidates: [makeCandidate(1, 2)]});
+    if (url.endsWith('/api/news/vocab/forget')) {
+      return jsonRes({
+        note_guid: 'id-omoshiroi', ignored: false,
+        state: {status: 1, lapse_count: 3, streak: 0, last_reviewed_at: 200, last_scored_at: 200, updated_at: 200},
+        undo: {note_guid: 'id-omoshiroi', target_log_id: 'log-o2', action_updated_at: 200,
+          prev: {status: 1, lapse_count: 2, streak: 0, last_reviewed_at: 100, last_scored_at: 100}},
+      });
+    }
+    throw new Error('unexpected ' + url);
+  };
+  showWordCard(tokenEl, inflectedToken, 1, 0, '面白くない。');
+  await flush();
+  btn = layer.find(n => n.className.includes('news-vocab-btn'));
+  assert.equal(btn.textContent, '已在错词 (面白い · N5 ✕2) · 再记一次忘');
+  btn.click();
+  await flush(30);
+  assert.equal(layer.find(n => n.className === 'news-vocab-done-text').textContent, '已再记忘 · 面白い · N5 ✕3');
+
+  // 4) Ignored -> shows 面白い · N5
+  globalThis.fetch = async (url) => {
+    if (url.endsWith('/api/news/gloss')) return jsonRes({meaning: '有趣；好玩'});
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: true, candidates: [makeCandidate(3, 0)]});
+    throw new Error('unexpected ' + url);
+  };
+  showWordCard(tokenEl, inflectedToken, 1, 0, '面白くない。');
+  await flush();
+  assert.equal(layer.find(n => n.className === 'news-vocab-muted').textContent, '已忽略 · 面白い · N5（忽略池，不修改）');
+});
