@@ -287,7 +287,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
         self.wait_status(payload2, lambda s: s['task'] and s['task']['status'] == 'done')
 
     def test_preanalyze_rejects_reply_missing_translation_and_retries(self):
-        no_tr = '<analysis><particles><particle><phrase>一です</phrase><mark>です</mark><role>判断</role><usage>结句</usage></particle></particles></analysis>'
+        no_tr = '<analysis><breakdown><skeleton><jp>一です</jp><zh>是一</zh></skeleton></breakdown></analysis>'
         self.use(script=[
             ('chunks', [no_tr], 0),
             ('chunks', [OK_XML], 0),

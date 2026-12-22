@@ -832,6 +832,49 @@
   line-height: 1;
   cursor: pointer;
 }
+/* Sentence analysis panel header: prev/next sentence navigation + drag handle + close. */
+.news-sentence-head {
+  align-items: center;
+  justify-content: space-between;
+  min-height: 48px;
+  padding: 6px max(6px, env(safe-area-inset-right)) 0 max(12px, env(safe-area-inset-left));
+}
+.news-sentence-head .news-panel-handle::before { top: 6px; }
+.news-panel-nav {
+  position: relative;
+  z-index: 1;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+}
+.news-panel-nav[hidden] { visibility: hidden; }
+.news-panel-nav-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-block-size: 32px;
+  padding: 4px 10px;
+  border: 1px solid var(--line-strong);
+  border-radius: 999px;
+  background: var(--tint);
+  color: var(--text);
+  font-size: 13px;
+  font-weight: 600;
+  line-height: 1.2;
+  white-space: nowrap;
+  cursor: pointer;
+  transition: background-color 0.14s ease, border-color 0.14s ease, color 0.14s ease, transform 0.12s ease;
+}
+.news-panel-nav-btn:hover:not(:disabled) {
+  border-color: var(--accent-ink);
+  background: var(--accent-soft);
+  color: var(--accent-ink);
+}
+.news-panel-nav-btn:active:not(:disabled) { transform: scale(0.96); }
+.news-panel-nav-btn:disabled { opacity: 0.4; cursor: default; }
+@media (pointer: coarse) {
+  .news-panel-nav-btn { min-block-size: 38px; padding: 6px 12px; }
+}
 /* Full-article chat drawer header & empty-start chat body (chat.mjs). */
 .news-article-chat-head {
   align-items: center;
@@ -897,71 +940,86 @@
 .news-panel-section:first-child h3 { margin-top: 0; }
 .news-panel-section p { margin: 0; }
 .news-panel-sentence { font-size: 17px; line-height: 1.9; }
-/* Same colour as the selected part on the page (.jlpt-part, main.mjs); the text stays dark on it. */
-.news-panel-part { border-radius: 4px; background: #ffd54f; color: #1b1e24; }
-.news-panel-selection { margin-top: 12px; }
-.news-selection-head { display: flex; flex-wrap: wrap; align-items: baseline; gap: 2px 14px; }
-.news-selection-text { font-size: 17px; font-weight: 600; }
-.news-selection-reading { color: var(--accent-ink); }
-.news-selection-meaning { margin-top: 2px; }
-/* Particle breakdown & voice (passive / causative / causative-passive) sections. */
-.news-particles, .news-voices {
+/* Long-sentence breakdown: 1-line core skeleton + 2-5 compact semantic chunk cards. */
+.news-skeleton {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin-top: 6px;
+  padding: 9px 11px;
+  border: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent);
+  border-radius: 12px;
+  background: var(--accent-soft);
+}
+.news-skeleton[hidden] { display: none; }
+.news-skeleton-tag {
+  flex: 0 0 auto;
+  margin-top: 2px;
+  padding: 1px 7px;
+  border-radius: 999px;
+  background: var(--accent);
+  color: var(--on-accent);
+  font-size: 11.5px;
+  font-weight: 700;
+  line-height: 1.45;
+}
+.news-skeleton-body {
+  flex: 1 1 auto;
+  min-inline-size: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+.news-skeleton-jp {
+  font-size: 15.5px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text);
+}
+.news-skeleton-zh {
+  font-size: 14px;
+  line-height: 1.5;
+  color: var(--accent-ink);
+}
+.news-chunks {
   list-style: none;
-  margin: 6px 0 0;
+  margin: 8px 0 0;
   padding: 0;
   display: flex;
   flex-direction: column;
   gap: 8px;
 }
-.news-particle-item, .news-voice-item {
+.news-chunks:empty { display: none; }
+.news-chunk-item {
   padding: 8px 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--tint);
 }
-.news-particle-head, .news-voice-head {
+.news-chunk-head {
   display: flex;
   flex-wrap: wrap;
   align-items: baseline;
   gap: 4px 8px;
   line-height: 1.45;
 }
-.news-particle-phrase, .news-voice-phrase {
-  font-size: 16px;
+.news-chunk-phrase {
+  font-size: 15.5px;
   font-weight: 600;
   color: var(--text);
 }
-.news-particle-mark {
-  padding: 0 4px;
-  margin: 0 1px;
-  border-radius: 5px;
-  background: var(--accent-soft);
-  color: var(--accent-ink);
-  font-weight: 700;
-}
-.news-particle-role {
+.news-chunk-role {
   flex: 0 0 auto;
   padding: 1px 8px;
   border-radius: 999px;
   background: var(--surface-solid);
   border: 1px solid var(--line-strong);
-  color: var(--text);
+  color: var(--muted);
   font-size: 12px;
   font-weight: 600;
   line-height: 1.4;
 }
-.news-voice-cat {
-  flex: 0 0 auto;
-  padding: 1px 8px;
-  border-radius: 999px;
-  background: color-mix(in srgb, var(--warn) 16%, transparent);
-  border: 1px solid color-mix(in srgb, var(--warn) 42%, transparent);
-  color: var(--text);
-  font-size: 12px;
-  font-weight: 600;
-  line-height: 1.4;
-}
-.news-particle-usage, .news-voice-usage {
+.news-chunk-note {
   margin-top: 3px !important;
   font-size: 14.5px;
   line-height: 1.55;
@@ -1333,38 +1391,3 @@
   .layer.panel-open:not(.panel-wide) .news-dock-menu { max-height: calc(45dvh - 88px); }
 }
 .layer.panel-full .news-dock, .layer.panel-dragging .news-dock { visibility: hidden; }
-
-/* Loupe while selecting a part by long press and drag (loupe.mjs): larger text around the word under
-   the finger. The words keep the page's colours (.jlpt-sel, .jlpt-part in main.mjs), so their text
-   stays dark in both themes; the word under the finger is a filled pill. Never takes a touch. */
-.layer > .news-loupe {
-  position: fixed;
-  z-index: 4; /* above the card, the panel and the dock */
-  box-sizing: border-box;
-  width: max-content;
-  max-width: calc(100vw - 16px);
-  padding: 8px 10px 6px;
-  border: 1px solid var(--line);
-  border-radius: 18px;
-  background: var(--surface);
-  -webkit-backdrop-filter: var(--blur);
-  backdrop-filter: var(--blur);
-  color: var(--text);
-  box-shadow: var(--shadow-m);
-  font-size: 24px;
-  line-height: 1.5;
-  pointer-events: none;
-  transform-origin: bottom center;
-  animation: news-pop 0.12s ease-out;
-}
-.news-loupe[hidden] { display: none; }
-.news-loupe-text { overflow: hidden; white-space: nowrap; }
-.news-loupe-text[data-left=true]::before, .news-loupe-text[data-right=true]::after { content: "…"; color: var(--muted); }
-.news-loupe-word { margin: 0; padding: 0 2px; border-radius: 6px; background: #fff3b0; color: #1b1e24; }
-.news-loupe-word.part { background: #ffd54f; }
-.news-loupe-word.focus { background: var(--accent); color: var(--on-accent); font-weight: 700; }
-/* Hint under the loupe text; the whole bubble turns red while lifting the finger would cancel. */
-.news-loupe-hint { margin-top: 4px; color: var(--muted); font-size: 12px; line-height: 1.3; text-align: center; white-space: nowrap; }
-.layer > .news-loupe.cancel { background: var(--cancel); border-color: transparent; }
-.news-loupe.cancel .news-loupe-hint { color: #fff; font-weight: 700; }
-.news-loupe.cancel .news-loupe-text[data-left=true]::before, .news-loupe.cancel .news-loupe-text[data-right=true]::after { color: #fff; }

@@ -26,15 +26,12 @@ HAVE_FUGASHI = importlib.util.find_spec('fugashi') is not None
 ORIGIN = 'http://test.local'
 KEY = 'sk-news-secret-999'
 PASSWORD_HASH = Auth.hash_password('secret')
-ANALYSIS = ['<analysis><selection><reading>どうが</reading><role>主语</role>',
-            '<meaning>视频</meaning></selection><transla', 'tion>视频之前的正文。</translation>',
-            '<particles><particle><phrase>動画の</phrase><mark>の</mark><role>定语修饰</role><usage>连接「前」</usage></particle></particles>',
-            '<voices><voice><phrase>公開された</phrase><category>N4 1-24-3 事物客观被动</category><usage>以视频为主语陈述客观发布事实</usage></voice></voices>',
-            '<grammar>',
-            '<item related="true"><form>〜おそれがある</form><level>N2</level><brief>可能</brief>',
+ANALYSIS = ['<analysis><transla', 'tion>视频之前的正文。</translation>',
+            '<breakdown><skeleton><jp>本文がある</jp>', '<zh>有一段正文</zh></skeleton>',
+            '<chunk><phrase>動画の前の</phrase>', '<role>定语 → 本文</role><note>视频之前的。</note></chunk></breakdown>',
+            '<grammar><item><form>〜おそれがある</form><level>N2</level><brief>可能</brief>',
             '<connection>名词+の</connection><usage>表示担心</usage></item>',
-            '<item related="false"><form>〜ている</form><level>N5</level><brief>持续</brief>',
-            '<connection>て形</connection><usage>状态</usage></item></grammar></analysis>']
+            '<item><form>〜ている</form><level>N5</level><brief>持续</brief><connection>て形</connection><usage>状态</usage></item></grammar></analysis>']
 
 
 def fake_sentences(text, start_id):
@@ -415,25 +412,22 @@ class AnalyzeTests(NewsHTTPBase):
     def test_analyze_streams_sections(self):
         self.use(script=[('chunks', ANALYSIS, 0)])
         self.login()
-        # select 動画 (characters 0..1 with fake tokens)
-        events = self.sse('/api/news/analyze', self.analyze_body(0, 1))
+        events = self.sse('/api/news/analyze', self.analyze_body())
         names = [e for e, _ in events]
-        self.assertEqual([n for n in names if n != 'progress'], ['selection', 'translation', 'particle', 'voice', 'grammar', 'done'])
-        ev = dict((n, d) for n, d in events if n in ('selection', 'translation', 'particle', 'voice', 'done'))
-        self.assertEqual(ev['selection']['meaning'], '视频')
+        self.assertEqual([n for n in names if n != 'progress'], ['translation', 'skeleton', 'chunk', 'grammar', 'done'])
+        ev = dict((n, d) for n, d in events if n in ('translation', 'skeleton', 'chunk', 'done'))
         self.assertEqual(ev['translation']['text'], '视频之前的正文。')
-        self.assertEqual(ev['particle']['mark'], 'の')
-        self.assertEqual(ev['voice']['category'], 'N4 1-24-3 事物客观被动')
+        self.assertEqual(ev['skeleton'], {'jp': '本文がある', 'zh': '有一段正文'})
+        self.assertEqual(ev['chunk']['role'], '定语 → 本文')
         grammar = [d for n, d in events if n == 'grammar']
         self.assertEqual(len(grammar), 1)
         self.assertEqual(grammar[0]['form'], '〜おそれがある')
-        self.assertTrue(grammar[0]['related'])
         self.assertEqual(ev['done']['analysis_text'], ''.join(ANALYSIS))
         req = self.fake.requests[0]
         self.assertEqual(req['reasoning_effort'], 'low')
         user = req['messages'][-1]['content']
         self.assertIn('動画の前の本文。', user)
-        self.assertIn('选中部分：\n動画', user)
+        self.assertNotIn('选中部分', user)
 
     def test_analyze_takes_sentence_from_body(self):
         self.use(script=[('chunks', ['<translation>x</translation>'], 0)])
@@ -486,17 +480,16 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(dict(repaired)['translation']['text'], '修复译文')
         self.assertEqual(len(self.fake.requests), 3)
 
-    def test_whole_sentence_filters_stray_selection_live_and_from_cache(self):
-        stray = ('<analysis><selection><reading>どうが</reading><role>误吐</role><meaning>误吐</meaning></selection>'
-                 '<translation>完整译文</translation></analysis>')
-        self.use(script=[('chunks', [stray], 0)])
+    def test_whole_sentence_ignores_unknown_stray_tags_in_extra_and_keeps_translation(self):
+        body_xml = '<analysis><translation>完整译文</translation></analysis>'
+        self.use(script=[('chunks', [body_xml], 0)])
         self.login()
         live = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertNotIn('selection', [n for n, _ in live])
+        self.assertEqual([n for n, _ in live if n != 'progress'], ['translation', 'done'])
         self.assertEqual(dict(live)['translation']['text'], '完整译文')
 
         cached = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertNotIn('selection', [n for n, _ in cached])
+        self.assertEqual([n for n, _ in cached], ['translation', 'done'])
         self.assertEqual(dict(cached)['translation']['text'], '完整译文')
         self.assertEqual(len(self.fake.requests), 1)
 

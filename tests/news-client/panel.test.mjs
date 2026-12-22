@@ -166,8 +166,15 @@ let panelApi;
 let copied;
 
 const SENTENCE = {
+  id: 's1',
   paragraph: '台風は強い勢力で島に接近するおそれがあります。',
-  tokens: [{s: '台風'}, {s: 'は'}, {s: '強い'}, {s: '勢力'}, {s: 'で'}],
+  tokens: [{s: '台風', t: true}, {s: 'は', t: true}, {s: '強い', t: true}, {s: '勢力', t: true}, {s: 'で', t: true}],
+  spans: [],
+};
+const SENTENCE_2 = {
+  id: 's2',
+  paragraph: '早めの備えを呼びかけています。',
+  tokens: [{s: '早め', t: true}, {s: 'の', t: true}, {s: '備え', t: true}],
   spans: [],
 };
 
@@ -204,7 +211,11 @@ function setupDom() {
     },
   });
   configure({base: 'https://news.test'});
-  panelApi = mountPanel(layer, {sentence: id => (id === 's1' ? SENTENCE : null)});
+  const sentenceMap = new Map([['s1', SENTENCE], ['s2', SENTENCE_2]]);
+  panelApi = mountPanel(layer, {
+    sentences: sentenceMap,
+    sentence: id => sentenceMap.get(id) || null,
+  });
 }
 
 test.beforeEach(setupDom);
@@ -494,16 +505,7 @@ test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, an
   };
 
   selectSentence();
-  // Send an unrelated item first, then a related Kanzen item -> cap at 1 and prefer the related item.
-  analyzeStream.push('grammar', {
-    form: '〜おそれがある',
-    level: 'N3',
-    brief: '有…的可能',
-    connection: '动辞书形+おそれがある',
-    usage: '本句可能发生坏事',
-    confusable: '〜かもしれない',
-    related: false,
-  }, 1);
+  // Send two grammar items -> cap at 1 (first item kept).
   analyzeStream.push('grammar', {
     form: '〜にあたり',
     level: 'N2',
@@ -511,7 +513,6 @@ test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, an
     connection: '名・動辞書形 + に際して・にあたって',
     usage: '表示在开幕之际',
     confusable: '',
-    related: true,
     source: 'kanzen',
     kanzen: {
       key: 'N2:1-01-2',
@@ -521,6 +522,14 @@ test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, an
       forget_count: null,
       sync_configured: true,
     },
+  }, 1);
+  analyzeStream.push('grammar', {
+    form: '〜おそれがある',
+    level: 'N3',
+    brief: '有…的可能',
+    connection: '动辞书形+おそれがある',
+    usage: '本句可能发生坏事',
+    confusable: '〜かもしれない',
   }, 2);
   analyzeStream.push('done', {analysis_text: '<analysis/>'}, 3);
   analyzeStream.close();
@@ -553,18 +562,18 @@ test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, an
   assert.deepEqual(grammarCalls.map(c => c[0]), ['/api/news/grammar/states', '/api/news/grammar/forget', '/api/news/grammar/undo']);
 });
 
-test('particles and voices render directly expanded in order 原文 → 译文 → 助词 → 语态 → 语法 and highlight trailing particle', async () => {
+test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 → 句式拆解 → 核心语法, omitted on simple sentences, and prev/next steps across sentences', async () => {
   const s1 = makeSSEStream();
   const s2 = makeSSEStream();
   let call = 0;
   globalThis.fetch = async () => (++call === 1 ? s1.response('a1') : s2.response('a2'));
 
   selectSentence();
-  s1.push('translation', {text: '院子里开着花，并举办了活动。'}, 1);
-  s1.push('particle', {phrase: 'にわに', mark: 'に', role: '存在场所', usage: '修饰「咲いている」，表示状态呈现的地点'}, 2);
-  s1.push('particle', {phrase: '東京で', mark: 'で', role: '事件场所', usage: '修饰「開かれた」，表示活动举办的地点'}, 3);
-  s1.push('voice', {phrase: '開かれた', category: 'N4 1-24-3 事物客观被动·举办召开', usage: '以无生物「イベント」为主语陈述客观事实'}, 4);
-  s1.push('grammar', {form: '〜おそれがある', level: 'N3', brief: '有…的可能', connection: '动辞书形+おそれがある', usage: '可能发生坏事', confusable: '〜かもしれない', related: false}, 5);
+  s1.push('translation', {text: '台风维持强劲势力接近岛屿。'}, 1);
+  s1.push('skeleton', {jp: '台風が島に接近する', zh: '台风接近岛屿'}, 2);
+  s1.push('chunk', {phrase: '強い勢力で', role: '状态 → 接近する', note: '以强劲势力（で表示伴随状态）。'}, 3);
+  s1.push('chunk', {phrase: '接近するおそれがある', role: '谓语核心', note: '有接近的可能。'}, 4);
+  s1.push('grammar', {form: '〜おそれがある', level: 'N2', brief: '有…的可能', connection: '动辞书形+おそれがある', usage: '可能发生坏事', confusable: '〜かもしれない'}, 5);
   s1.push('done', {analysis_text: '<analysis/>'}, 6);
   s1.close();
   await tick(40);
@@ -573,40 +582,35 @@ test('particles and voices render directly expanded in order 原文 → 译文 �
   const visibleSections = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
   assert.deepEqual(
     visibleSections.map(s => s.find(n => n.tagName === 'H3')?.textContent),
-    ['原文', '译文', '助词', '语态', '语法'],
+    ['原文', '译文', '句式拆解', '核心语法'],
   );
 
-  // `にわに` highlights ONLY the trailing `に` particle, not the leading `に` inside `にわ`.
-  const pItems = layer.findAll(n => n.classList.contains('news-particle-item'));
-  assert.equal(pItems.length, 2);
-  const firstPhrase = pItems[0].find(n => n.classList.contains('news-particle-phrase'));
-  assert.equal(firstPhrase.children[0], 'にわ');
-  assert.equal(firstPhrase.children[1].tagName, 'MARK');
-  assert.equal(firstPhrase.children[1].textContent, 'に');
-  assert.equal(pItems[0].find(n => n.classList.contains('news-particle-role')).textContent, '存在场所');
-  assert.match(pItems[0].find(n => n.classList.contains('news-particle-usage')).textContent, /咲いている/);
+  assert.equal(layer.find(n => n.classList.contains('news-skeleton-jp')).textContent, '台風が島に接近する');
+  assert.equal(layer.find(n => n.classList.contains('news-skeleton-zh')).textContent, '台风接近岛屿');
 
-  const vItems = layer.findAll(n => n.classList.contains('news-voice-item'));
-  assert.equal(vItems.length, 1);
-  assert.equal(vItems[0].find(n => n.classList.contains('news-voice-phrase')).textContent, '開かれた');
-  assert.equal(vItems[0].find(n => n.classList.contains('news-voice-cat')).textContent, 'N4 1-24-3 事物客观被动·举办召开');
-  assert.match(vItems[0].find(n => n.classList.contains('news-voice-usage')).textContent, /无生物/);
+  const chunks = layer.findAll(n => n.classList.contains('news-chunk-item'));
+  assert.equal(chunks.length, 2);
+  assert.equal(chunks[0].find(n => n.classList.contains('news-chunk-phrase')).textContent, '強い勢力で');
+  assert.equal(chunks[0].find(n => n.classList.contains('news-chunk-role')).textContent, '状态 → 接近する');
+  assert.match(chunks[0].find(n => n.classList.contains('news-chunk-note')).textContent, /伴随状态/);
 
-  // Unmatched grammar keeps its confusable detail and zero forget button.
-  const gItem = layer.find(n => n.classList.contains('news-grammar-item'));
-  assert.equal(gItem.find(n => n.classList.contains('news-grammar-forget')), null);
-  assert.equal(gItem.find(n => n.classList.contains('news-grammar-detail')).findAll(n => n.tagName === 'P').length, 3);
+  // Prev is disabled on sentence 1; Next is enabled and steps to sentence 2.
+  const [prevBtn, nextBtn] = layer.findAll(n => n.classList.contains('news-panel-nav-btn'));
+  assert.equal(prevBtn.disabled, true);
+  assert.equal(nextBtn.disabled, false);
 
-  // When a sentence has no voices or grammar, those sections stay hidden.
-  panelApi.close();
-  selectSentence();
-  s2.push('translation', {text: '单纯译文。'}, 1);
+  nextBtn.click();
+  s2.push('translation', {text: '呼吁尽早做好准备。'}, 1);
   s2.push('done', {analysis_text: '<analysis/>'}, 2);
   s2.close();
   await tick(40);
+
+  assert.equal(prevBtn.disabled, false);
+  assert.equal(nextBtn.disabled, true);
   const visible2 = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
   assert.deepEqual(
     visible2.map(s => s.find(n => n.tagName === 'H3')?.textContent),
     ['原文', '译文'],
   );
+  assert.equal(layer.find(n => n.classList.contains('news-panel-sentence')).textContent, '早めの備え');
 });

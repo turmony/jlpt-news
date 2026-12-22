@@ -322,15 +322,17 @@ test('word card expands left/right across neighbor tokens, undoes, looks up merg
   assert.equal(vocabCalls.at(-1).lemma, '経済産業省');
   assert.equal(layer.find(n => n.className.includes('news-vocab-btn')).textContent, '加入错词 · N1');
 
-  // Undo steps back to 経済産業 [1..2], then 「在本句中的作用」 dispatches start=1, end=2.
+  // Undo steps back to 経済産業 [1..2], then 「分析整句」 dispatches jlpt:select-sentence {sentenceId: 7}.
   btns[0].click();
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '経済産業');
 
-  layer.find(n => n.className === 'news-card-role').click();
+  const roleBtn = layer.find(n => n.className === 'news-card-role');
+  assert.equal(roleBtn.textContent, '分析整句');
+  roleBtn.click();
   assert.equal(dispatched.length, 1);
-  assert.equal(dispatched[0].type, 'jlpt:select-part');
-  assert.deepEqual(dispatched[0].detail, {sentenceId: 7, start: 1, end: 2});
+  assert.equal(dispatched[0].type, 'jlpt:select-sentence');
+  assert.deepEqual(dispatched[0].detail, {sentenceId: 7});
 });
 
 test('word card merge preserves inflected compound lemma and reading', async () => {

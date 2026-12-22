@@ -833,7 +833,7 @@ class NewsService:
             data = self.grammar.enrich_item(data)
         emit(name, data)
 
-    def _replay_cached_analysis(self, cached, emit, has_selection=False):
+    def _replay_cached_analysis(self, cached, emit):
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
         has_translation = any(
@@ -841,16 +841,10 @@ class NewsService:
             for name, data in cached_events
         )
         if has_translation:
-            # Keep at most MAX_GRAMMAR_ITEMS grammar items, preferring a related item if present.
+            # Keep at most MAX_GRAMMAR_ITEMS grammar items.
             grammar_indices = [i for i, (name, _) in enumerate(cached_events) if name == 'grammar']
-            keep_grammar = set()
-            if grammar_indices:
-                related_indices = [i for i in grammar_indices if cached_events[i][1].get('related')]
-                chosen = (related_indices + [i for i in grammar_indices if i not in related_indices])[:MAX_GRAMMAR_ITEMS]
-                keep_grammar = set(chosen)
+            keep_grammar = set(grammar_indices[:MAX_GRAMMAR_ITEMS])
             for idx, (name, data) in enumerate(cached_events):
-                if name == 'selection' and not has_selection:
-                    continue
                 if name == 'grammar' and idx not in keep_grammar:
                     continue
                 self._emit_analysis_event(emit, name, data)
@@ -890,11 +884,10 @@ class NewsService:
     def analyze(self, paragraph, tokens, start, end, context='', emit=None):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
-            has_selection = bool(selection)
             provider, hub, model, effort = self._model()
             cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection, context=context)
             cached = self.store.analysis_get(cache_key)
-            if cached is not None and self._replay_cached_analysis(cached, emit, has_selection=has_selection):
+            if cached is not None and self._replay_cached_analysis(cached, emit):
                 return
 
             # If a background pre-analysis (or another identical request) is already running this
@@ -903,15 +896,15 @@ class NewsService:
             if not owned:
                 self._progress(emit, 'model', '等待模型回应…')
                 shared_text = self._wait_inflight(entry, emit=emit)
-                if shared_text is not None and self._replay_cached_analysis(shared_text, emit, has_selection=has_selection):
+                if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
                     return
                 cached = self.store.analysis_get(cache_key)
-                if cached is not None and self._replay_cached_analysis(cached, emit, has_selection=has_selection):
+                if cached is not None and self._replay_cached_analysis(cached, emit):
                     return
                 entry, owned = self._claim_or_get_inflight(cache_key)
                 if not owned:
                     shared_text = self._wait_inflight(entry, emit=emit)
-                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit, has_selection=has_selection):
+                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
                         return
                     entry = None
 
@@ -924,8 +917,6 @@ class NewsService:
             def send(events):
                 emitted_any = False
                 for name, data in events:
-                    if name == 'selection' and not has_selection:
-                        continue
                     if name != 'extra':
                         sections[0] += 1
                     if name == 'translation' and (data.get('text') or '').strip():

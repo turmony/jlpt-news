@@ -1,27 +1,23 @@
-// The analysis panel on the news page: what a sentence (or a part of it) means, then a Gemini-style
-// conversation about it. It lives in the <jlpt-news> shadow root's layer and listens to reader.mjs's
-// events on document:
-//   jlpt:select-sentence {sentenceId}            analyse the whole sentence
-//   jlpt:select-part {sentenceId, start, end}    analyse that part (the word card may name another sentence)
+// The whole-sentence analysis panel on the news page: translation, optional long-sentence
+// breakdown (core skeleton + 2–5 semantic chunks), optional single core grammar item (with
+// Kanzen N4–N1 sync), and a Gemini-style follow-up conversation about the sentence.
+// Listens to jlpt:select-sentence {sentenceId} on document; header offers ‹ 上一句 / 下一句 ›
+// navigation in reading order.
 //
-// State: {sentenceId, start, end, analysisText, analysis, history: [{q, a}]}. start/end are null for the
-// whole sentence; analysisText is the last done.analysis_text of the current selection, sent back with
-// every question; analysis is 'running' | 'done' | 'failed'.
+// State: {sentenceId, analysisText, analysis, history: [{q, a}]}.
 //   another sentence            -> history cleared, new analysis
-//   another part, same sentence -> new analysis, history kept
 //   close (button, drag down)   -> everything cleared, streams aborted, the reader's selection removed
 // Every new analysis aborts the analysis and the answer in progress; a new question aborts the previous
 // answer. The sentence and the analysis always go with a question: one asked while the analysis is still
 // running waits on screen and is sent when the analysis ends (with its analysis_text, or with none if
 // it failed). Each stream also carries its own number and draws nothing once it is not the current one.
-// The sentence goes to the server as its paragraph text and its words (Marker.sentence).
 //
 // Layout (ui.css): a column floating over the right 35% of wide landscape screens, otherwise a bottom
 // sheet whose handle drags it up to full screen or down to close. The layer gets panel-open / panel-wide
 // / panel-full / panel-dragging so the dock can keep out of the way.
 import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} from './api.mjs';
 import {bindSheetDrag, node, roundNode, scriptBug, sendIcon, stopIcon} from './chat-ui.mjs';
-import {articleContextFor, paragraphFor} from './preanalyze.mjs';
+import {articleContextFor, orderedSentenceIds, paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
 
 export const MAX_ROUNDS = 6;
@@ -38,7 +34,7 @@ function section(name, label) {
   return element;
 }
 
-const cut = (text, limit) => text.length > limit ? text.slice(0, limit) : text;
+const cut = (text, limit) => (text.length > limit ? text.slice(0, limit) : text);
 
 function clientTzOffsetMin() {
   const offset = -new Date().getTimezoneOffset();
@@ -50,45 +46,17 @@ function grammarFailureInfo(error, path) {
   return clientInfo(`脚本出错：${error?.message || error}`, path);
 }
 
-function particleItem(data) {
-  const item = node('li', 'news-particle-item');
-  const head = node('div', 'news-particle-head');
-  const phraseEl = node('span', 'news-particle-phrase');
-  phraseEl.lang = 'ja';
-  const phrase = data.phrase || '';
-  const mark = data.mark || '';
-  if (phrase && mark) {
-    const idx = phrase.lastIndexOf(mark);
-    if (idx >= 0) {
-      if (idx > 0) phraseEl.append(phrase.slice(0, idx));
-      phraseEl.append(node('mark', 'news-particle-mark', mark));
-      if (idx + mark.length < phrase.length) phraseEl.append(phrase.slice(idx + mark.length));
-    } else {
-      phraseEl.append(phrase, ' ', node('mark', 'news-particle-mark', mark));
-    }
-  } else if (mark) {
-    phraseEl.append(node('mark', 'news-particle-mark', mark));
-  } else {
-    phraseEl.textContent = phrase;
-  }
-  head.append(phraseEl);
-  if (data.role) head.append(node('span', 'news-particle-role', data.role));
-  item.append(head);
-  if (data.usage) item.append(node('p', 'news-particle-usage', data.usage));
-  return item;
-}
-
-function voiceItem(data) {
-  const item = node('li', 'news-voice-item');
-  const head = node('div', 'news-voice-head');
+function chunkItem(data) {
+  const item = node('li', 'news-chunk-item');
+  const head = node('div', 'news-chunk-head');
   if (data.phrase) {
-    const phraseEl = node('span', 'news-voice-phrase', data.phrase);
+    const phraseEl = node('span', 'news-chunk-phrase', data.phrase);
     phraseEl.lang = 'ja';
     head.append(phraseEl);
   }
-  if (data.category) head.append(node('span', 'news-voice-cat', data.category));
-  item.append(head);
-  if (data.usage) item.append(node('p', 'news-voice-usage', data.usage));
+  if (data.role) head.append(node('span', 'news-chunk-role', data.role));
+  if (head.children.length) item.append(head);
+  if (data.note) item.append(node('p', 'news-chunk-note', data.note));
   return item;
 }
 
@@ -99,13 +67,25 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   root.setAttribute('role', 'dialog');
   root.setAttribute('aria-label', '句子分析');
   root.lang = 'zh-CN';
-  const head = node('div', 'news-panel-head');
+  const head = node('div', 'news-panel-head news-sentence-head');
   const handle = node('div', 'news-panel-handle');
   handle.setAttribute('aria-hidden', 'true');
+  const nav = node('div', 'news-panel-nav');
+  nav.setAttribute('role', 'group');
+  nav.setAttribute('aria-label', '切换句子');
+  const prevButton = node('button', 'news-panel-nav-btn', '‹ 上一句');
+  prevButton.type = 'button';
+  prevButton.setAttribute('aria-label', '上一句');
+  prevButton.disabled = true;
+  const nextButton = node('button', 'news-panel-nav-btn', '下一句 ›');
+  nextButton.type = 'button';
+  nextButton.setAttribute('aria-label', '下一句');
+  nextButton.disabled = true;
+  nav.append(prevButton, nextButton);
   const closeButton = node('button', 'news-panel-close', '×');
   closeButton.type = 'button';
   closeButton.setAttribute('aria-label', '关闭');
-  head.append(handle, closeButton);
+  head.append(handle, nav, closeButton);
   const body = node('div', 'news-panel-body');
   const chat = section('news-panel-chat', '追问');
   const chatList = node('div', 'news-chat');
@@ -140,14 +120,14 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   layer.append(root);
 
   let state = null;
-  let analysisRun = 0;   // number of the current analysis stream
-  let analyzing = null;  // its AbortController
+  let analysisRun = 0;         // number of the current analysis stream
+  let analyzing = null;        // its AbortController
   let grammarSyncAbort = null; // AbortController for batch grammar state sync
-  let askRun = 0;        // number of the current answer stream
-  let asking = null;     // its AbortController
-  let activeAsk = null;  // {question, round, reply, text, answer, slot, actions, stopTag}
-  let pending = null;    // the round element of a question not yet answered (or failed)
-  let queued = null;     // a question waiting for the running analysis to end
+  let askRun = 0;              // number of the current answer stream
+  let asking = null;           // its AbortController
+  let activeAsk = null;        // {question, round, reply, text, answer, slot, actions, stopTag}
+  let pending = null;          // the round element of a question not yet answered (or failed)
+  let queued = null;           // a question waiting for the running analysis to end
   let followScroll = true;
 
   const isNearBottom = () => body.scrollHeight - body.scrollTop - body.clientHeight <= 48;
@@ -175,6 +155,34 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     }
   };
   syncSendButton();
+
+  function neighborSentenceId(delta) {
+    if (!state) return null;
+    const ids = orderedSentenceIds(marker);
+    const idx = ids.indexOf(state.sentenceId);
+    if (idx < 0) return null;
+    const nextIdx = idx + delta;
+    return nextIdx >= 0 && nextIdx < ids.length ? ids[nextIdx] : null;
+  }
+
+  function syncNavButtons() {
+    const prevId = neighborSentenceId(-1);
+    const nextId = neighborSentenceId(1);
+    const hasNav = prevId !== null || nextId !== null;
+    nav.hidden = !hasNav;
+    prevButton.disabled = prevId === null;
+    nextButton.disabled = nextId === null;
+  }
+  syncNavButtons();
+
+  function stepSentence(delta) {
+    const targetId = neighborSentenceId(delta);
+    if (targetId === null) return;
+    document.dispatchEvent(new CustomEvent('jlpt:select-sentence', {detail: {sentenceId: targetId}}));
+  }
+
+  prevButton.addEventListener('click', () => stepSentence(-1));
+  nextButton.addEventListener('click', () => stepSentence(1));
 
   input.addEventListener('input', () => {
     syncFieldSize();
@@ -205,12 +213,12 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     else delete document.documentElement.dataset.jlptPanel;
   };
 
-  // What every request about the current selection carries.
+  // What every request about the current sentence carries.
   function selectionBody() {
-    const {sentenceId, start, end} = state;
+    const {sentenceId} = state;
     const sentence = marker.sentence(sentenceId);
     const tokens = sentence.tokens.map(token => token.s);
-    const body = {paragraph: paragraphFor(sentence.paragraph, tokens.join('')), tokens, start, end};
+    const body = {paragraph: paragraphFor(sentence.paragraph, tokens.join('')), tokens, start: null, end: null};
     const ctx = articleContextFor(marker, sentence);
     if (ctx) {
       body.paragraphs = ctx.paragraphs;
@@ -220,13 +228,10 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   }
 
   // ---- Analysis ----
-  function originalBlock(sentence, start, end) {
+  function originalBlock(sentence) {
     const block = section('news-panel-original', '原文');
-    const text = node('p', 'news-panel-sentence');
+    const text = node('p', 'news-panel-sentence', sentence.tokens.map(token => token.s).join(''));
     text.lang = 'ja';
-    const words = sentence.tokens.map(token => token.s);
-    if (start == null) text.textContent = words.join('');
-    else text.append(words.slice(0, start).join(''), node('mark', 'news-panel-part', words.slice(start, end + 1).join('')), words.slice(end + 1).join(''));
     block.append(text);
     return block;
   }
@@ -238,7 +243,6 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
 
   function grammarItem(data, run, kanzenMap) {
     const item = node('li', 'news-grammar-item');
-    item.dataset.related = String(Boolean(data.related));
     const kanzen = data.source === 'kanzen' && data.kanzen && data.kanzen.key ? data.kanzen : null;
     if (kanzen) item.dataset.kanzen = kanzen.key;
     const line = node('div', 'news-grammar-line');
@@ -384,24 +388,20 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const controller = analyzing = new AbortController();
     const current = () => run === analysisRun && !controller.signal.aborted;
     const kanzenMap = new Map();
-    const {sentenceId, start, end} = state;
+    const {sentenceId} = state;
     state.analysisText = '';
     setAnalysis('running');
 
     const sentence = marker.sentence(sentenceId);
-    const selection = start == null ? null : section('news-panel-selection');
-    if (selection) selection.hidden = true;
     const translation = section('news-panel-translation', '译文');
     translation.hidden = true;
-    const particles = section('news-panel-particles', '助词');
-    particles.hidden = true;
-    const particleList = node('ul', 'news-particles');
-    particles.append(particleList);
-    const voices = section('news-panel-voices', '语态');
-    voices.hidden = true;
-    const voiceList = node('ul', 'news-voices');
-    voices.append(voiceList);
-    const grammar = section('news-panel-grammar', '语法');
+    const breakdown = section('news-panel-breakdown', '句式拆解');
+    breakdown.hidden = true;
+    const skeletonBox = node('div', 'news-skeleton');
+    skeletonBox.hidden = true;
+    const chunkList = node('ul', 'news-chunks');
+    breakdown.append(skeletonBox, chunkList);
+    const grammar = section('news-panel-grammar', '核心语法');
     grammar.hidden = true;
     const list = node('ul', 'news-grammar');
     grammar.append(list);
@@ -410,43 +410,41 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const status = node('div', 'news-panel-status');
     const progress = progressLine('正在发送…');
     status.append(progress);
-    body.replaceChildren(...[originalBlock(sentence, start, end), selection, translation, particles, voices, grammar, extra, status, chat].filter(Boolean));
+    body.replaceChildren(originalBlock(sentence), translation, breakdown, grammar, extra, status, chat);
+    body.scrollTop = 0;
 
     const handlers = {
       progress(data) { progress.textContent = data.text; },
-      selection(data) {
-        if (!selection) return; // the template has no selection for a whole sentence
-        const top = node('p', 'news-selection-head');
-        const text = node('span', 'news-selection-text', sentence.tokens.slice(start, end + 1).map(token => token.s).join(''));
-        const reading = node('span', 'news-selection-reading', data.reading || '');
-        text.lang = reading.lang = 'ja';
-        top.append(text, reading);
-        selection.replaceChildren(top, node('p', 'news-selection-role', data.role || ''), node('p', 'news-selection-meaning', `本句中：${data.meaning || ''}`));
-        selection.hidden = false;
-      },
       translation(data) {
         translation.querySelector('.news-translation')?.remove();
         translation.append(node('p', 'news-translation', data.text || ''));
         translation.hidden = false;
       },
-      particle(data) {
-        particleList.append(particleItem(data));
-        particles.hidden = false;
+      skeleton(data) {
+        const jp = (data.jp || '').trim();
+        const zh = (data.zh || '').trim();
+        if (!jp && !zh) return;
+        skeletonBox.replaceChildren();
+        skeletonBox.append(node('span', 'news-skeleton-tag', '主干'));
+        const content = node('div', 'news-skeleton-body');
+        if (jp) {
+          const jpEl = node('span', 'news-skeleton-jp', jp);
+          jpEl.lang = 'ja';
+          content.append(jpEl);
+        }
+        if (zh) content.append(node('span', 'news-skeleton-zh', zh));
+        skeletonBox.append(content);
+        skeletonBox.hidden = false;
+        breakdown.hidden = false;
       },
-      voice(data) {
-        voiceList.append(voiceItem(data));
-        voices.hidden = false;
+      chunk(data) {
+        if (!data.phrase && !data.role && !data.note) return;
+        chunkList.append(chunkItem(data));
+        breakdown.hidden = false;
       },
       grammar(data) {
-        // Keep at most 1 core grammar item (prefer a related item if one arrives).
-        if (list.children.length >= 1) {
-          const existing = list.children[0];
-          if (!data.related || existing?.dataset?.related === 'true') return;
-          kanzenMap.clear();
-          list.replaceChildren(grammarItem(data, run, kanzenMap));
-          grammar.hidden = false;
-          return;
-        }
+        // Keep at most 1 core grammar item.
+        if (list.children.length >= 1) return;
         list.append(grammarItem(data, run, kanzenMap));
         grammar.hidden = false;
       },
@@ -654,44 +652,40 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   });
 
   // ---- Opening and closing ----
-  function select(sentenceId, start, end) {
+  function select(sentenceId) {
     const sentence = marker.sentence(sentenceId);
     if (!sentence) return;
-    if (start != null && !(Number.isInteger(start) && Number.isInteger(end) && start >= 0 && start <= end && end < sentence.tokens.length)) return;
     const same = state && state.sentenceId === sentenceId;
-    if (same && state.start === start && state.end === end && state.analysis !== 'failed') return show();
-    if (same) {
-      state.start = start;
-      state.end = end;
-    } else {
-      stopAsking();
-      state = {sentenceId, start, end, analysisText: '', analysis: null, history: []};
-      renderChat();
-    }
-    show();
+    if (same && state.analysis !== 'failed') return show(false);
+    stopAsking();
+    state = {sentenceId, analysisText: '', analysis: null, history: []};
+    renderChat();
+    syncNavButtons();
+    show(true);
     analyze();
   }
 
-  function show() {
+  function show(switched) {
     const opening = root.hidden;
     if (opening) onOpen?.();
     root.hidden = false;
     layout();
-    if (opening && !WIDE.matches) reveal();
+    if (opening || switched) reveal();
   }
 
-  // Scrolls just enough to keep the selected sentence above a freshly opened bottom sheet (its start
-  // wins when the sentence is taller than the space left).
+  // Keeps the selected sentence visible (above the bottom sheet on mobile, or inside the viewport
+  // on wide landscape) when opening the panel or stepping to prev/next sentence.
   function reveal() {
-    const pieces = marker.sentence(state.sentenceId)?.spans.flat().filter(span => span.isConnected) || [];
+    if (!state) return;
+    const pieces = marker.sentence(state.sentenceId)?.spans?.flat().filter(span => span.isConnected) || [];
     const rects = pieces.flatMap(span => [...span.getClientRects()]);
     if (!rects.length) return;
     const top = Math.min(...rects.map(rect => rect.top));
     const bottom = Math.max(...rects.map(rect => rect.bottom));
-    const sheetTop = root.getBoundingClientRect().top;
+    const limit = WIDE.matches ? window.innerHeight - 16 : root.getBoundingClientRect().top - 16;
     let delta = 0;
-    if (bottom > sheetTop - 16) delta = bottom - (sheetTop - 16);
-    if (top - delta < 8) delta = top - 8;
+    if (bottom > limit) delta = bottom - limit;
+    if (top - delta < 16) delta = top - 16;
     if (delta) window.scrollBy(0, delta);
   }
 
@@ -704,6 +698,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     stopAsking();
     state = null;
     setAnalysis(null);
+    syncNavButtons();
     body.replaceChildren();
     chatList.replaceChildren();
     chat.hidden = true;
@@ -719,11 +714,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   }
 
   closeButton.addEventListener('click', closePanel);
-  document.addEventListener('jlpt:select-sentence', event => select(event.detail?.sentenceId, null, null));
-  document.addEventListener('jlpt:select-part', event => {
-    const {sentenceId, start, end} = event.detail || {};
-    if (Number.isInteger(start)) select(sentenceId, start, end);
-  });
+  document.addEventListener('jlpt:select-sentence', event => select(event.detail?.sentenceId));
 
   // ---- Bottom sheet: drag the handle up to full screen, down to half height or closed ----
   bindSheetDrag(root, handle, layer, {wide: WIDE, onClose: closePanel, onLayout: layout});

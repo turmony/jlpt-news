@@ -5,15 +5,21 @@ from server.news_prompts import (ANALYSIS_TEMPLATE, GLOSS_TEMPLATE, analysis_mes
                                  ask_messages, gloss_messages)
 from server.news_xml import AnalysisParser, parse_gloss
 
-SAMPLE_WITH_SELECTION = '''<analysis>
-  <selection>
-    <reading>ひろがる</reading>
-    <role>修饰后面的名词</role>
-    <meaning>扩散</meaning>
-  </selection>
+SAMPLE_ANALYSIS = '''<analysis>
   <translation>天空一下子晴了起来。</translation>
+  <breakdown>
+    <skeleton>
+      <jp>空が晴れた</jp>
+      <zh>天空放晴了</zh>
+    </skeleton>
+    <chunk>
+      <phrase>一気に</phrase>
+      <role>程度 → 晴れた</role>
+      <note>一下子，形容变化非常迅速。</note>
+    </chunk>
+  </breakdown>
   <grammar>
-    <item related="true">
+    <item>
       <form>〜ている</form>
       <level>N4</level>
       <brief>表示状态持续</brief>
@@ -21,7 +27,7 @@ SAMPLE_WITH_SELECTION = '''<analysis>
       <usage>表示晴朗的状态持续着</usage>
       <confusable>〜てある：强调有意为之的结果</confusable>
     </item>
-    <item related="false">
+    <item>
       <form>〜ば</form>
       <level>N3</level>
       <brief>假定条件</brief>
@@ -47,25 +53,25 @@ def parse_all(text, step=None):
 
 class AnalysisParserTests(unittest.TestCase):
     def test_events_emit_as_soon_as_each_section_closes(self):
-        p = AnalysisParser()
-        ev = []
-        for ch in split_every(SAMPLE_WITH_SELECTION, 7):
-            ev += p.feed(ch)
-        ev += p.close()
-        self.assertEqual([e[0] for e in ev], ['selection', 'translation', 'grammar', 'grammar'])
-        self.assertTrue(ev[2][1]['related'])
-        self.assertFalse(ev[3][1]['related'])
-        self.assertEqual(ev[0][1], {'reading': 'ひろがる', 'role': '修饰后面的名词', 'meaning': '扩散'})
-        self.assertEqual(ev[2][1]['form'], '〜ている')
-        self.assertEqual(ev[2][1]['level'], 'N4')
-        self.assertEqual(ev[2][1]['confusable'], '〜てある：强调有意为之的结果')
+        ev = parse_all(SAMPLE_ANALYSIS, 7)
+        self.assertEqual([e[0] for e in ev], ['translation', 'skeleton', 'chunk', 'grammar', 'grammar'])
+        self.assertEqual(ev[0][1], {'text': '天空一下子晴了起来。'})
+        self.assertEqual(ev[1][1], {'jp': '空が晴れた', 'zh': '天空放晴了'})
+        self.assertEqual(ev[2][1], {
+            'phrase': '一気に',
+            'role': '程度 → 晴れた',
+            'note': '一下子，形容变化非常迅速。',
+        })
+        self.assertEqual(ev[3][1]['form'], '〜ている')
+        self.assertEqual(ev[3][1]['level'], 'N4')
+        self.assertEqual(ev[3][1]['confusable'], '〜てある：强调有意为之的结果')
 
     def test_event_is_emitted_before_stream_ends(self):
         p = AnalysisParser()
         self.assertEqual(p.feed('<analysis><translation>你好'), [])
         self.assertEqual(p.feed('</translation><gram'), [('translation', {'text': '你好'})])
 
-    def test_missing_selection_and_confusable_are_fine(self):
+    def test_missing_breakdown_and_confusable_are_fine(self):
         text = ('<analysis><translation>译文</translation><grammar><item><form>〜た</form>'
                 '<level>N5</level><brief>过去</brief><connection>c</connection><usage>u</usage>'
                 '</item></grammar></analysis>')
@@ -86,8 +92,8 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertEqual(ev[-1], extras[0])
 
     def test_no_extra_when_only_wrappers_and_whitespace(self):
-        ev = parse_all('```xml\n' + SAMPLE_WITH_SELECTION + '\n```\n', 9)
-        self.assertEqual([e[0] for e in ev], ['selection', 'translation', 'grammar', 'grammar'])
+        ev = parse_all('```xml\n' + SAMPLE_ANALYSIS + '\n```\n', 9)
+        self.assertEqual([e[0] for e in ev], ['translation', 'skeleton', 'chunk', 'grammar', 'grammar'])
 
     def test_fenced_and_unescaped_xml_still_parses(self):
         text = '```xml\n<analysis><translation>A & B <注></translation></analysis>\n```'
@@ -117,8 +123,8 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertFalse(rel(' related="yes"'))
 
     def test_values_are_stripped(self):
-        ev = parse_all('<selection><reading>\n  ひ \n</reading><role> r </role></selection>')
-        self.assertEqual(ev[0][1], {'reading': 'ひ', 'role': 'r', 'meaning': ''})
+        ev = parse_all('<skeleton><jp>\n  空が晴れた \n</jp><zh> 放晴 </zh></skeleton>')
+        self.assertEqual(ev[0], ('skeleton', {'jp': '空が晴れた', 'zh': '放晴'}))
 
     def test_unterminated_section_at_close_goes_to_extra(self):
         ev = parse_all('<analysis><translation>译文</translation><grammar><item><form>〜た</form><lev', 6)
@@ -128,7 +134,7 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertNotIn('<grammar>', ev[-1][1]['text'])
 
     def test_unterminated_item_does_not_swallow_next_items(self):
-        text = ('<analysis><grammar><item related="true"><form>A</form><level>N5</level>'
+        text = ('<analysis><grammar><item><form>A</form><level>N5</level>'
                 '<item><form>B</form></item><item><form>C</form></item></grammar></analysis>')
         for step in (None, 1, 3, 7):
             ev = parse_all(text, step)
@@ -138,14 +144,14 @@ class AnalysisParserTests(unittest.TestCase):
             self.assertIn('<level>N5</level>', ev[2][1]['text'])
             self.assertNotIn('<form>B</form>', ev[2][1]['text'])
 
-    def test_unterminated_selection_and_translation_do_not_swallow_next(self):
-        text = ('<selection><reading>r</reading><translation>T1</translation>'
-                '<selection><reading>s</reading></selection>')
+    def test_unterminated_skeleton_and_translation_do_not_swallow_next(self):
+        text = ('<skeleton><jp>r</jp><translation>T1</translation>'
+                '<skeleton><jp>s</jp><zh>z</zh></skeleton>')
         for step in (None, 2):
             ev = parse_all(text, step)
-            self.assertEqual([e[0] for e in ev], ['translation', 'selection', 'extra'], step)
-            self.assertEqual(ev[1][1]['reading'], 's')
-            self.assertIn('<reading>r</reading>', ev[2][1]['text'])
+            self.assertEqual([e[0] for e in ev], ['translation', 'skeleton', 'extra'], step)
+            self.assertEqual(ev[1][1], {'jp': 's', 'zh': 'z'})
+            self.assertIn('<jp>r</jp>', ev[2][1]['text'])
         ev = parse_all('<translation>half<item><form>B</form></item>', 4)
         self.assertEqual([e[0] for e in ev], ['grammar', 'extra'])
         self.assertIn('half', ev[1][1]['text'])
@@ -159,32 +165,27 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertEqual([e[0] for e in ev], ['grammar', 'extra'])
         self.assertEqual(ev[1][1]['text'], '<items>x</items>')
 
-    def test_particles_and_voices_stream_cleanly_without_extra(self):
+    def test_breakdown_streams_cleanly_without_extra(self):
         text = '''<analysis>
-  <translation>明年在东京举办会议。</translation>
-  <particles>
-    <particle>
-      <phrase>東京で</phrase>
-      <mark>で</mark>
-      <role>事件场所</role>
-      <usage>修饰「開かれる」，表示会议举办的地点。</usage>
-    </particle>
-    <particle>
-      <phrase>にわに</phrase>
-      <mark>に</mark>
-      <role>存在场所</role>
-      <usage>修饰「咲く」，表示状态呈现的地点。</usage>
-    </particle>
-  </particles>
-  <voices>
-    <voice>
-      <phrase>開かれる</phrase>
-      <category>N4 1-24-3 事物客观被动·举办召开</category>
-      <usage>以无生物「会議」作主语客观陈述举办事实。</usage>
-    </voice>
-  </voices>
+  <translation>明年在东京举办的国际会议吸引了众多关注。</translation>
+  <breakdown>
+    <skeleton>
+      <jp>国際会議が関心を集めている</jp>
+      <zh>国际会议吸引了关注</zh>
+    </skeleton>
+    <chunk>
+      <phrase>来年東京で開かれる</phrase>
+      <role>定语 → 国際会議</role>
+      <note>明年在东京举办的（開かれる为客观被动，表示举办）。</note>
+    </chunk>
+    <chunk>
+      <phrase>多くの関心を</phrase>
+      <role>宾语 → 集めている</role>
+      <note>众多的关注。</note>
+    </chunk>
+  </breakdown>
   <grammar>
-    <item related="false">
+    <item>
       <form>〜にあたり</form>
       <level>N2</level>
       <brief>在……之际</brief>
@@ -195,21 +196,18 @@ class AnalysisParserTests(unittest.TestCase):
 </analysis>'''
         for step in (None, 5, 11):
             ev = parse_all(text, step)
-            self.assertEqual([e[0] for e in ev], ['translation', 'particle', 'particle', 'voice', 'grammar'], step)
-            self.assertEqual(ev[1][1], {
-                'phrase': '東京で', 'mark': 'で', 'role': '事件场所',
-                'usage': '修饰「開かれる」，表示会议举办的地点。',
-            })
-            self.assertEqual(ev[3][1], {
-                'phrase': '開かれる',
-                'category': 'N4 1-24-3 事物客观被动·举办召开',
-                'usage': '以无生物「会議」作主语客观陈述举办事实。',
+            self.assertEqual([e[0] for e in ev], ['translation', 'skeleton', 'chunk', 'chunk', 'grammar'], step)
+            self.assertEqual(ev[1][1], {'jp': '国際会議が関心を集めている', 'zh': '国际会议吸引了关注'})
+            self.assertEqual(ev[2][1], {
+                'phrase': '来年東京で開かれる',
+                'role': '定语 → 国際会議',
+                'note': '明年在东京举办的（開かれる为客观被动，表示举办）。',
             })
 
-    def test_empty_particle_and_voice_blocks_produce_no_events(self):
-        ev = parse_all('<analysis><translation>译文</translation><particles></particles><voices></voices></analysis>')
+    def test_empty_breakdown_blocks_produce_no_events(self):
+        ev = parse_all('<analysis><translation>译文</translation><breakdown></breakdown></analysis>')
         self.assertEqual(ev, [('translation', {'text': '译文'})])
-        ev2 = parse_all('<analysis><particles><particle></particle></particles><voices><voice></voice></voices><translation>译文</translation></analysis>')
+        ev2 = parse_all('<analysis><breakdown><skeleton></skeleton><chunk></chunk></breakdown><translation>译文</translation></analysis>')
         self.assertEqual(ev2, [('translation', {'text': '译文'})])
 
 
@@ -235,17 +233,15 @@ class ParseGlossTests(unittest.TestCase):
 class PromptTests(unittest.TestCase):
     def test_templates_contain_no_sample_sentence(self):
         self.assertNotIn('台風', ANALYSIS_TEMPLATE)
-        self.assertIn('<selection>', ANALYSIS_TEMPLATE)
-        self.assertIn('<particles>', ANALYSIS_TEMPLATE)
-        self.assertIn('<voices>', ANALYSIS_TEMPLATE)
-        self.assertIn('N4 1-24-1', ANALYSIS_TEMPLATE)
-        self.assertIn('N4 1-24-2', ANALYSIS_TEMPLATE)
-        self.assertIn('N4 1-24-3', ANALYSIS_TEMPLATE)
-        self.assertIn('N4 1-25-1', ANALYSIS_TEMPLATE)
-        self.assertIn('N4 1-25-2', ANALYSIS_TEMPLATE)
+        self.assertNotIn('<selection>', ANALYSIS_TEMPLATE)
+        self.assertNotIn('<particles>', ANALYSIS_TEMPLATE)
+        self.assertNotIn('<voices>', ANALYSIS_TEMPLATE)
+        self.assertIn('<breakdown>', ANALYSIS_TEMPLATE)
+        self.assertIn('<skeleton>', ANALYSIS_TEMPLATE)
+        self.assertIn('<chunk>', ANALYSIS_TEMPLATE)
+        self.assertIn('必须省略整个 `<breakdown>`', ANALYSIS_TEMPLATE)
         self.assertIn('最多只输出 1 个', ANALYSIS_TEMPLATE)
         self.assertIn('<meaning>', GLOSS_TEMPLATE)
-        self.assertIn('没有选中部分时不输出 `<selection>`', ANALYSIS_TEMPLATE)
         self.assertIn('标签之外不写任何内容', ANALYSIS_TEMPLATE)
 
     def test_author_rule_is_not_sent_to_model(self):

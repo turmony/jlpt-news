@@ -2,8 +2,8 @@
 // accent number right behind the reading (せいりょく[1]; behind the word itself when no reading is shown),
 // then the part of speech, the 原形, the model's meaning (progress while loading, an error line on
 // failure, with 重试 when it can be retried), the JLPT vocab-book section (matching N5-N1 deck
-// entries with status, context-ranked multi-candidate picker and in-place undo), and 「在本句中的作用」,
-// which fires jlpt:select-part {sentenceId, start: index, end: index} on document.
+// entries with status, context-ranked multi-candidate picker and in-place undo), and 「分析整句」,
+// which fires jlpt:select-sentence {sentenceId} on document (hitting whole-sentence pre-analysis cache).
 // Only one card exists, in the <jlpt-news> shadow root's layer, fixed at the word's viewport
 // position; its × button, tapping elsewhere, Escape or scrolling the page closes it.
 // Rapid taps: lookups are sent LOOKUP_DELAY ms after the tap, so a word tapped over within that
@@ -645,13 +645,11 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
   vocabBox.hidden = true;
   const vocabLive = node('div', 'news-sr-only');
   vocabLive.setAttribute('aria-live', 'polite');
-  const role = node('button', 'news-card-role', '在本句中的作用');
+  const role = node('button', 'news-card-role', '分析整句');
   role.type = 'button';
   role.addEventListener('click', () => {
-    const start = state.start;
-    const end = state.end;
     closeWordCard();
-    document.dispatchEvent(new CustomEvent('jlpt:select-part', {detail: {sentenceId, start, end}}));
+    document.dispatchEvent(new CustomEvent('jlpt:select-sentence', {detail: {sentenceId}}));
   });
   root.append(closeButton, head, posEl, lemmaEl, expandBar, meaning, vocabBox, vocabLive, role);
   layer.append(root);

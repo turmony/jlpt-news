@@ -53,6 +53,17 @@ function orderedSentences(marker) {
   return ordered;
 }
 
+// Ordered IDs of analyzable (tappable) sentences in reading order, used by panel prev/next navigation.
+export function orderedSentenceIds(marker) {
+  const ids = [];
+  for (const rec of orderedSentences(marker)) {
+    if (!rec || !Array.isArray(rec.tokens) || !rec.tokens.length) continue;
+    if (!rec.tokens.some(token => token && token.t)) continue;
+    ids.push(rec.id);
+  }
+  return ids;
+}
+
 function articleTitle(marker) {
   const firstRoot = Array.isArray(marker?.roots) ? marker.roots[0] : null;
   const raw = (firstRoot?.textContent || (typeof document !== 'undefined' ? document.title : '') || '').trim();
