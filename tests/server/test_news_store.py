@@ -86,25 +86,32 @@ class StoreTests(unittest.TestCase):
         self.assertTrue((news / 'glossary.sqlite').exists())
 
     def test_settings_default_and_roundtrip(self):
-        self.assertEqual(self.store.settings(), {'provider': 'codebuddy', 'models': {}, 'efforts': {}, 'model': None})
+        self.assertEqual(
+            self.store.settings(),
+            {'provider': 'codebuddy', 'models': {}, 'efforts': {}, 'analysis_models': {}, 'analysis_efforts': {}, 'model': None},
+        )
         self.store.save_settings({
             'provider': 'codebuddy',
             'models': {'codebuddy': 'global:glm-5.3-flash'},
             'efforts': {'codebuddy': {'global:glm-5.3-flash': 'max', 'global:hy4flash-free': 'on'}},
+            'analysis_models': {'codebuddy': 'global:claude-opus'},
+            'analysis_efforts': {'codebuddy': {'global:claude-opus': 'high'}},
         })
         expected = {
             'provider': 'codebuddy',
             'models': {'codebuddy': 'global:glm-5.3-flash'},
             'efforts': {'codebuddy': {'global:glm-5.3-flash': 'max', 'global:hy4flash-free': 'on'}},
+            'analysis_models': {'codebuddy': 'global:claude-opus'},
+            'analysis_efforts': {'codebuddy': {'global:claude-opus': 'high'}},
             'model': None,
         }
         self.assertEqual(self.store.settings(), expected)
         self.assertEqual(NewsStore(Path(self.tmp.name)).settings(), expected)
-        # Legacy single-model file reads back safely with codebuddy default provider.
+        # Legacy single-model file reads back safely with codebuddy default provider and empty analysis overrides.
         self.store.save_settings({'model': 'DeepSeek-Flash'})
         self.assertEqual(
             self.store.settings(),
-            {'provider': 'codebuddy', 'models': {}, 'efforts': {}, 'model': 'DeepSeek-Flash'},
+            {'provider': 'codebuddy', 'models': {}, 'efforts': {}, 'analysis_models': {}, 'analysis_efforts': {}, 'model': 'DeepSeek-Flash'},
         )
 
     def test_blocked_models_persist_expire_and_clear(self):

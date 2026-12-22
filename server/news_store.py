@@ -16,7 +16,14 @@ ANALYSIS_MAX_ENTRIES = 5000
 
 ID_RE = re.compile(r'[0-9a-f]{8,64}')   # names of the article folders older versions kept
 DEFAULT_PROVIDER = 'codebuddy'
-DEFAULT_SETTINGS = {'provider': DEFAULT_PROVIDER, 'models': {}, 'efforts': {}, 'model': None}
+DEFAULT_SETTINGS = {
+    'provider': DEFAULT_PROVIDER,
+    'models': {},
+    'efforts': {},
+    'analysis_models': {},
+    'analysis_efforts': {},
+    'model': None,
+}
 
 
 class NewsStore:
@@ -165,7 +172,14 @@ class NewsStore:
                 data = json.loads((self.dir / 'settings.json').read_text(encoding='utf-8'))
             except (FileNotFoundError, ValueError):
                 data = {}
-        out = {'provider': DEFAULT_PROVIDER, 'models': {}, 'efforts': {}, 'model': None}
+        out = {
+            'provider': DEFAULT_PROVIDER,
+            'models': {},
+            'efforts': {},
+            'analysis_models': {},
+            'analysis_efforts': {},
+            'model': None,
+        }
         if isinstance(data, dict):
             if isinstance(data.get('provider'), str) and data['provider']:
                 out['provider'] = data['provider']
@@ -185,6 +199,22 @@ class NewsStore:
                         if cleaned:
                             efforts[pid] = cleaned
                 out['efforts'] = efforts
+            if isinstance(data.get('analysis_models'), dict):
+                out['analysis_models'] = {
+                    str(k): v for k, v in data['analysis_models'].items()
+                    if isinstance(k, str) and k and isinstance(v, str) and v
+                }
+            if isinstance(data.get('analysis_efforts'), dict):
+                analysis_efforts = {}
+                for pid, inner in data['analysis_efforts'].items():
+                    if isinstance(pid, str) and pid and isinstance(inner, dict):
+                        cleaned = {
+                            mid: eff for mid, eff in inner.items()
+                            if isinstance(mid, str) and mid and isinstance(eff, str) and eff
+                        }
+                        if cleaned:
+                            analysis_efforts[pid] = cleaned
+                out['analysis_efforts'] = analysis_efforts
             if isinstance(data.get('model'), str) and data['model']:
                 out['model'] = data['model']
         return out

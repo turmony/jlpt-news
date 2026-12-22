@@ -302,3 +302,147 @@ test('dock pre-analysis lifecycle: status, start, polling progress, done, partia
 
   preanalyzer.destroy();
 });
+
+test('dock analysis model selector configures separate model/effort and avoids refreshing preanalyze on daily model switch', async () => {
+  globalThis.document = makeDoc();
+  configure({base: 'https://news.test'});
+  const marker = makeMarker();
+  const calls = [];
+  let defaultModel = 'm1';
+  let analysisSelected = null;
+  let analysisEffort = null;
+  const analysisEfforts = {};
+
+  const MODELS = [
+    {id: 'm1', name: 'Hy4 flash（免费）', thinking: {mode: 'none', options: [], default: null}},
+    {id: 'm2', name: 'Auto（x0.15）', thinking: {mode: 'none', options: [], default: null}},
+    {id: 'pro', name: 'Pro Max（x1.5）', thinking: {mode: 'levels', options: ['low', 'high'], default: 'low'}},
+  ];
+
+  globalThis.fetch = async (url, init) => {
+    const path = String(url).replace('https://news.test', '');
+    const body = init?.body ? JSON.parse(init.body) : null;
+    calls.push([path, body]);
+    const json = obj => new Response(JSON.stringify(obj), {status: 200, headers: {'content-type': 'application/json'}});
+
+    if (path === '/api/news/models') {
+      return json({
+        provider: 'codebuddy',
+        providers: [{id: 'codebuddy', label: 'CodeBuddy'}],
+        models: MODELS,
+        selected: defaultModel,
+        effort: null,
+        efforts: {},
+        analysis: {
+          follow_default: analysisSelected === null,
+          selected: analysisSelected,
+          effective: analysisSelected || defaultModel,
+          effort: analysisSelected ? (analysisEffort || 'low') : null,
+          efforts: {...analysisEfforts},
+        },
+      });
+    }
+    if (path === '/api/news/settings') {
+      if (body.scope === 'analysis') {
+        if ('model' in body) {
+          analysisSelected = body.model;
+          analysisEffort = analysisSelected ? (analysisEfforts[analysisSelected] || 'low') : null;
+        }
+        if (body.effort) {
+          analysisEffort = body.effort;
+          analysisEfforts[analysisSelected] = body.effort;
+        }
+        return json({
+          scope: 'analysis',
+          follow_default: analysisSelected === null,
+          selected: analysisSelected,
+          effective: analysisSelected || defaultModel,
+          effort: analysisSelected ? analysisEffort : null,
+        });
+      }
+      if (body.model) defaultModel = body.model;
+      return json({selected: defaultModel, effort: null});
+    }
+    if (path === '/api/news/preanalyze/status') {
+      const effective = analysisSelected || defaultModel;
+      return json({
+        article_id: 'a1',
+        total: 3,
+        cached: effective === 'pro' ? 3 : 0,
+        model_ready: true,
+        model: effective,
+        effort: analysisSelected ? analysisEffort : null,
+        task: null,
+      });
+    }
+    return json({});
+  };
+
+  const layer = new FakeNode('div');
+  let dock;
+  const preanalyzer = createPreanalyzer(marker, {onChange: state => dock?.setPreanalyze(state), pollMs: 50});
+  dock = mountDock(layer, {onRetokenize: () => {}, preanalyzer});
+
+  const pill = layer.find(n => n.classList.contains('news-dock-button'));
+  const defaultBtn = layer.find(n => n.classList.contains('news-model'));
+  const defaultList = layer.find(n => n.classList.contains('news-model-list'));
+  const analysisBtn = layer.find(n => n.classList.contains('news-analysis-model'));
+  const analysisList = layer.find(n => n.classList.contains('news-analysis-model-list'));
+  const analysisThinkingBox = layer.find(n => n.classList.contains('news-analysis-thinking-box'));
+
+  dock.setStatus({state: 'ready', errors: []});
+  preanalyzer.setMarkerState('ready');
+  await tick(25);
+
+  // Open dock menu -> loads models and syncs analysis model control.
+  pill.click();
+  await tick(25);
+  assert.equal(defaultBtn.textContent, '模型：Hy4 flash（免费）');
+  assert.equal(analysisBtn.textContent, '分析模型：跟随日常模型');
+  assert.equal(analysisThinkingBox.hidden, true);
+
+  // Select independent expensive model Pro Max for analysis.
+  analysisBtn.click();
+  const proOpt = analysisList.findAll(n => n.tagName === 'BUTTON').find(b => b.textContent === 'Pro Max（x1.5）');
+  assert.ok(proOpt, 'analysis model list includes Pro Max');
+  proOpt.click();
+  await tick(30);
+
+  const pickCall = calls.find(([p, b]) => p === '/api/news/settings' && b?.scope === 'analysis' && b?.model === 'pro');
+  assert.ok(pickCall, 'posts scope=analysis model=pro');
+  assert.equal(analysisBtn.textContent, '分析模型：Pro Max（x1.5）');
+  assert.equal(analysisThinkingBox.hidden, false);
+  assert.equal(pill.textContent, '已预分析');
+
+  // Change analysis thinking effort to high.
+  const highOpt = layer.find(n => n.classList.contains('news-analysis-thinking-option') && n.dataset.effort === 'high');
+  assert.ok(highOpt);
+  highOpt.click();
+  await tick(30);
+  const effortCall = calls.find(([p, b]) => p === '/api/news/settings' && b?.scope === 'analysis' && b?.effort === 'high');
+  assert.ok(effortCall, 'posts scope=analysis effort=high');
+  const highOptAfter = layer.find(n => n.classList.contains('news-analysis-thinking-option') && n.dataset.effort === 'high');
+  assert.equal(highOptAfter.getAttribute('aria-pressed'), 'true');
+
+  // Switching daily model to Auto does NOT trigger preanalyze status refresh while analysis model is independent.
+  const statusCountBefore = calls.filter(([p]) => p === '/api/news/preanalyze/status').length;
+  defaultBtn.click();
+  const autoOpt = defaultList.findAll(n => n.tagName === 'BUTTON').find(b => b.textContent === 'Auto（x0.15）');
+  autoOpt.click();
+  await tick(30);
+  assert.equal(defaultBtn.textContent, '模型：Auto（x0.15）');
+  assert.equal(calls.filter(([p]) => p === '/api/news/preanalyze/status').length, statusCountBefore);
+
+  // Switch analysis model back to 跟随日常模型 -> hides analysis thinking box & refreshes status.
+  analysisBtn.click();
+  const followOpt = analysisList.find(n => n.dataset?.followDefault === 'true');
+  followOpt.click();
+  await tick(30);
+  const resetCall = calls.find(([p, b]) => p === '/api/news/settings' && b?.scope === 'analysis' && b?.model === null);
+  assert.ok(resetCall, 'posts scope=analysis model=null');
+  assert.equal(analysisBtn.textContent, '分析模型：跟随日常模型');
+  assert.equal(analysisThinkingBox.hidden, true);
+  assert.ok(calls.filter(([p]) => p === '/api/news/preanalyze/status').length > statusCountBefore);
+
+  preanalyzer.destroy();
+});

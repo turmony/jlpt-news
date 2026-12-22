@@ -15,7 +15,11 @@ async function loadStatus() {
     }
     const provider = (data.providers || []).find(p => p.id === data.provider)?.label || data.provider || '未配置';
     const model = (data.models || []).find(m => m.id === data.selected)?.name || data.selected || '未选择';
-    statusEl.textContent = `来源：${provider} · 当前模型：${model}（可选 ${(data.models || []).length} 个模型）`;
+    const analysis = data.analysis;
+    const analysisPart = analysis && !analysis.follow_default && analysis.selected
+      ? ` · 分析模型：${(data.models || []).find(m => m.id === analysis.selected)?.name || analysis.selected}`
+      : '';
+    statusEl.textContent = `来源：${provider} · 日常模型：${model}${analysisPart}（可选 ${(data.models || []).length} 个模型）`;
   } catch {
     statusEl.textContent = '无法读取模型状态';
   }

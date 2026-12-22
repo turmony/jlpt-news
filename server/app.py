@@ -236,7 +236,14 @@ def create_server(app, address):
                     return self.reply(200, svc.models(values[0] if values else None, refresh=refresh))
                 if path == '/settings' and post:
                     data = body()
-                    return self.reply(200, svc.save_settings(data.get('provider'), data.get('model'), data.get('effort')))
+                    kwargs = {
+                        'provider': data.get('provider'),
+                        'effort': data.get('effort'),
+                        'scope': data.get('scope'),
+                    }
+                    if 'model' in data:
+                        kwargs['model'] = data.get('model')
+                    return self.reply(200, svc.save_settings(**kwargs))
                 if path == '/gloss' and post:
                     data = body()
                     return self.reply(

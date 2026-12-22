@@ -191,7 +191,7 @@ class PreanalyzeManager:
 
     def _active_model_info(self):
         try:
-            provider, _hub, model, effort = self._service._model()
+            provider, _hub, model, effort = self._service._analysis_model()
             return True, None, provider, model, effort
         except NewsError as err:
             return False, err.to_dict(), None, None, None
@@ -288,7 +288,7 @@ class PreanalyzeManager:
             raise _client_error('强制参数无效')
         if not pairs:
             raise _client_error('没有可分析的句子')
-        provider, hub, model, effort = self._service._model()
+        provider, hub, model, effort = self._service._analysis_model()
         items = self._build_items(provider, model, effort, paragraphs, pairs)
 
         with self._lock:
@@ -378,7 +378,7 @@ class PreanalyzeManager:
         if task_id is not None and (not isinstance(task_id, str) or not 1 <= len(task_id) <= 100):
             raise _client_error('任务编号无效')
 
-        provider, hub, model, effort = self._service._model()
+        provider, hub, model, effort = self._service._analysis_model()
         with self._lock:
             self._expire_locked()
             existing = self._task

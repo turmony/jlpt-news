@@ -64,6 +64,8 @@ CONTEXT_HEADING_BEFORE = 500
 CONTEXT_BODY_BEFORE = 1500
 _HEADING_ENDINGS = ('。', '！', '？', '」', '』', '）', ')')
 
+_UNSET = object()
+SETTINGS_SCOPES = ('default', 'analysis')
 R_NO_MODEL = '请先点右下角按钮，在菜单里选择模型'
 R_NO_HUB = '未配置 CodeBuddy 网关'
 
@@ -352,6 +354,14 @@ class NewsService:
             raise client_error('模型来源无效')
         return provider
 
+    @staticmethod
+    def _validate_scope(scope):
+        if scope is None:
+            return 'default'
+        if not isinstance(scope, str) or scope not in SETTINGS_SCOPES:
+            raise client_error('设置范围无效')
+        return scope
+
     def _active_provider(self, settings=None):
         pid = (settings if settings is not None else self.store.settings()).get('provider')
         return pid if pid in _PROVIDER_BY_ID else DEFAULT_PROVIDER
@@ -363,9 +373,13 @@ class NewsService:
         return models_map
 
     @staticmethod
-    def _merged_efforts(settings):
-        raw = settings.get('efforts') or {}
+    def _merged_efforts(settings, key='efforts'):
+        raw = settings.get(key) or {}
         return {pid: dict(inner) for pid, inner in raw.items() if isinstance(pid, str) and isinstance(inner, dict)}
+
+    @staticmethod
+    def _merged_analysis_models(settings):
+        return dict(settings.get('analysis_models') or {})
 
     @staticmethod
     def _find_model(items, model_id):
@@ -374,7 +388,7 @@ class NewsService:
                 return m
         return None
 
-    def _effective_effort(self, pid, model_id, settings, items):
+    def _effective_effort(self, pid, model_id, settings, items, scope='default'):
         if not model_id:
             return None
         item = self._find_model(items, model_id)
@@ -382,13 +396,17 @@ class NewsService:
             return None
         thinking = item.get('thinking') or {}
         options = thinking.get('options') or []
-        saved = self._merged_efforts(settings).get(pid, {}).get(model_id)
+        effort_key = 'analysis_efforts' if scope == 'analysis' else 'efforts'
+        saved = self._merged_efforts(settings, effort_key).get(pid, {}).get(model_id)
         if thinking.get('mode') != 'fixed' and saved in options:
             return saved
         return thinking.get('default') if thinking else item.get('effort')
 
     def _saved_model(self, settings, pid):
         return self._merged_models(settings).get(pid)
+
+    def _saved_analysis_model(self, settings, pid):
+        return self._merged_analysis_models(settings).get(pid)
 
     def _effective_selected(self, pid, settings, items):
         chosen = self._saved_model(settings, pid)
@@ -398,6 +416,26 @@ class NewsService:
         if default_id and any(m['id'] == default_id for m in items):
             return default_id
         return None
+
+    def _effective_analysis(self, pid, settings, items):
+        """Return (follow_default, saved_model, effective_model, effective_effort)."""
+        saved = self._saved_analysis_model(settings, pid)
+        if saved is not None:
+            effort = self._effective_effort(pid, saved, settings, items, scope='analysis')
+            return False, saved, saved, effort
+        eff_model = self._effective_selected(pid, settings, items)
+        eff_effort = self._effective_effort(pid, eff_model, settings, items, scope='default')
+        return True, None, eff_model, eff_effort
+
+    def _analysis_info(self, pid, settings, items):
+        follow_default, saved, effective, effort = self._effective_analysis(pid, settings, items)
+        return {
+            'follow_default': follow_default,
+            'selected': saved,
+            'effective': effective,
+            'effort': effort,
+            'efforts': self._merged_efforts(settings, 'analysis_efforts').get(pid, {}),
+        }
 
     def _hub(self, provider=None):
         pid = provider or self._active_provider()
@@ -439,64 +477,137 @@ class NewsService:
                 'selected': selected,
                 'effort': self._effective_effort(pid, selected, settings, items),
                 'efforts': self._merged_efforts(settings).get(pid, {}),
+                'analysis': self._analysis_info(pid, settings, items),
             }
 
-    def save_settings(self, provider=None, model=None, effort=None):
-        if provider is None and model is None and effort is None:
+    def save_settings(self, provider=None, model=_UNSET, effort=None, scope=None):
+        target_scope = self._validate_scope(scope)
+        has_model = model is not _UNSET
+        if provider is None and not has_model and effort is None:
+            raise client_error('设置参数无效')
+        if target_scope == 'default' and has_model and model is None and provider is None and effort is None:
             raise client_error('设置参数无效')
         settings = self.store.settings()
         pid = self._validate_provider(provider) if provider is not None else self._active_provider(settings)
         models_map = self._merged_models(settings)
-        efforts_map = self._merged_efforts(settings)
+        efforts_map = self._merged_efforts(settings, 'efforts')
+        analysis_models_map = self._merged_analysis_models(settings)
+        analysis_efforts_map = self._merged_efforts(settings, 'analysis_efforts')
         items = None
-        if model is not None:
-            if not isinstance(model, str) or not model.strip() or len(model) > 200:
-                raise client_error('模型名无效')
-            with _located('保存模型'):
-                items = self._available_models(pid)
-                if not self._find_model(items, model):
-                    raise NewsError('model', R_UNAVAILABLE, retryable=False)
-            models_map[pid] = model
-        if effort is not None:
-            if not isinstance(effort, str) or not effort.strip() or len(effort) > 40:
-                raise client_error('思考强度无效')
-            with _located('保存思考强度'):
-                if items is None:
-                    items = self._available_models(pid)
-                target_model = model if model is not None else self._effective_selected(pid, {'models': models_map}, items)
-                if not target_model:
-                    raise NewsError('model', R_NO_MODEL, retryable=False)
-                item = self._find_model(items, target_model)
-                if not item:
-                    raise NewsError('model', R_UNAVAILABLE, retryable=False)
-                thinking = item.get('thinking') or {}
-                mode = thinking.get('mode')
-                options = thinking.get('options') or []
-                if mode in ('fixed', 'none'):
-                    if mode == 'none' or effort != thinking.get('default'):
-                        raise client_error('当前模型不支持调节思考强度')
-                elif effort not in options:
+
+        if target_scope == 'analysis':
+            if has_model:
+                if model is None or model == '':
+                    analysis_models_map.pop(pid, None)
+                    with _located('保存分析模型'):
+                        items = self._available_models(pid)
+                else:
+                    if not isinstance(model, str) or not model.strip() or len(model) > 200:
+                        raise client_error('模型名无效')
+                    with _located('保存分析模型'):
+                        items = self._available_models(pid)
+                        if not self._find_model(items, model):
+                            raise NewsError('model', R_UNAVAILABLE, retryable=False)
+                    analysis_models_map[pid] = model
+            if effort is not None:
+                if not isinstance(effort, str) or not effort.strip() or len(effort) > 40:
                     raise client_error('思考强度无效')
-                efforts_map.setdefault(pid, {})[target_model] = effort
-        new_settings = {'provider': pid, 'models': models_map, 'efforts': efforts_map}
+                with _located('保存分析思考强度'):
+                    if items is None:
+                        items = self._available_models(pid)
+                    target_model = analysis_models_map.get(pid)
+                    if not target_model:
+                        raise client_error('请先选择独立的分析模型')
+                    item = self._find_model(items, target_model)
+                    if not item:
+                        raise NewsError('model', R_UNAVAILABLE, retryable=False)
+                    thinking = item.get('thinking') or {}
+                    mode = thinking.get('mode')
+                    options = thinking.get('options') or []
+                    if mode in ('fixed', 'none'):
+                        if mode == 'none' or effort != thinking.get('default'):
+                            raise client_error('当前模型不支持调节思考强度')
+                    elif effort not in options:
+                        raise client_error('思考强度无效')
+                    analysis_efforts_map.setdefault(pid, {})[target_model] = effort
+        else:
+            if has_model and model is not None:
+                if not isinstance(model, str) or not model.strip() or len(model) > 200:
+                    raise client_error('模型名无效')
+                with _located('保存模型'):
+                    items = self._available_models(pid)
+                    if not self._find_model(items, model):
+                        raise NewsError('model', R_UNAVAILABLE, retryable=False)
+                models_map[pid] = model
+            if effort is not None:
+                if not isinstance(effort, str) or not effort.strip() or len(effort) > 40:
+                    raise client_error('思考强度无效')
+                with _located('保存思考强度'):
+                    if items is None:
+                        items = self._available_models(pid)
+                    target_model = (
+                        model if (has_model and model is not None)
+                        else self._effective_selected(pid, {'models': models_map}, items)
+                    )
+                    if not target_model:
+                        raise NewsError('model', R_NO_MODEL, retryable=False)
+                    item = self._find_model(items, target_model)
+                    if not item:
+                        raise NewsError('model', R_UNAVAILABLE, retryable=False)
+                    thinking = item.get('thinking') or {}
+                    mode = thinking.get('mode')
+                    options = thinking.get('options') or []
+                    if mode in ('fixed', 'none'):
+                        if mode == 'none' or effort != thinking.get('default'):
+                            raise client_error('当前模型不支持调节思考强度')
+                    elif effort not in options:
+                        raise client_error('思考强度无效')
+                    efforts_map.setdefault(pid, {})[target_model] = effort
+
+        new_settings = {
+            'provider': pid,
+            'models': models_map,
+            'efforts': efforts_map,
+            'analysis_models': analysis_models_map,
+            'analysis_efforts': analysis_efforts_map,
+        }
         self.store.save_settings(new_settings)
-        selected = models_map.get(pid)
+
         if items is not None:
+            follow_default, saved_analysis, eff_analysis_model, eff_analysis_effort = self._effective_analysis(
+                pid, new_settings, items,
+            )
+            self.preanalyze.cancel_if_settings_changed(pid, eff_analysis_model, eff_analysis_effort)
+            if target_scope == 'analysis':
+                res = {
+                    'scope': 'analysis',
+                    'follow_default': follow_default,
+                    'selected': saved_analysis,
+                    'effective': eff_analysis_model,
+                    'effort': eff_analysis_effort,
+                }
+                if provider is not None:
+                    res['provider'] = pid
+                return res
+            selected = models_map.get(pid)
             eff_model = selected or self._effective_selected(pid, new_settings, items)
             eff_effort = self._effective_effort(pid, eff_model, new_settings, items)
-            self.preanalyze.cancel_if_settings_changed(pid, eff_model, eff_effort)
             res = {'selected': eff_model, 'effort': eff_effort}
             if provider is not None:
                 res['provider'] = pid
             return res
+
         self.preanalyze.cancel_if_settings_changed(pid)
-        return {'provider': pid, 'selected': selected}
+        if target_scope == 'analysis':
+            saved_analysis = analysis_models_map.get(pid)
+            return {'scope': 'analysis', 'provider': pid, 'follow_default': saved_analysis is None, 'selected': saved_analysis}
+        return {'provider': pid, 'selected': models_map.get(pid)}
 
     def save_model(self, model):
         return self.save_settings(model=model)
 
     def _model(self):
-        """(provider, hub, model id, effort) of the active selection, which must still be offered."""
+        """(provider, hub, model id, effort) of the active default selection (chat/ask/gloss/rank)."""
         settings = self.store.settings()
         pid = self._active_provider(settings)
         hub = self._hub(pid)
@@ -506,7 +617,26 @@ class NewsService:
             raise NewsError('model', R_NO_MODEL, retryable=False)
         if not self._find_model(items, model):
             raise NewsError('model', R_UNAVAILABLE, retryable=False)
-        return pid, hub, model, self._effective_effort(pid, model, settings, items)
+        return pid, hub, model, self._effective_effort(pid, model, settings, items, scope='default')
+
+    def _analysis_model(self):
+        """(provider, hub, model id, effort) used by pre-analysis and single-sentence /analyze.
+        Inherits the default selection when no independent analysis model is configured."""
+        settings = self.store.settings()
+        pid = self._active_provider(settings)
+        hub = self._hub(pid)
+        items = self._available_models(pid, hub)
+        saved = self._saved_analysis_model(settings, pid)
+        if saved is not None:
+            if not self._find_model(items, saved):
+                raise NewsError('model', R_UNAVAILABLE, retryable=False)
+            return pid, hub, saved, self._effective_effort(pid, saved, settings, items, scope='analysis')
+        model = self._effective_selected(pid, settings, items)
+        if not model:
+            raise NewsError('model', R_NO_MODEL, retryable=False)
+        if not self._find_model(items, model):
+            raise NewsError('model', R_UNAVAILABLE, retryable=False)
+        return pid, hub, model, self._effective_effort(pid, model, settings, items, scope='default')
 
     @staticmethod
     def _glossary_key(provider, model):
@@ -1192,7 +1322,7 @@ class NewsService:
     def analyze(self, paragraph, tokens, start, end, context='', emit=None):
         with _located('句子分析'):
             sentence, selection = self._sentence_texts(tokens, start, end)
-            provider, hub, model, effort = self._model()
+            provider, hub, model, effort = self._analysis_model()
             cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection, context=context)
             cached = self.store.analysis_get(cache_key)
             if cached is not None and self._replay_cached_analysis(cached, emit, sentence=sentence):

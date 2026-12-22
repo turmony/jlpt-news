@@ -33,7 +33,7 @@ const EFFORT_LABELS = {
 };
 
 // The provider switcher (shown only when >1 provider exists) + 「模型：××」 + 「思考强度/模式」 section.
-function modelRow({onSettingsChange} = {}) {
+function modelRow({onModelsLoaded, onSettingsChange} = {}) {
   const row = node('div', 'news-model-row');
   const providerGroup = node('div', 'news-provider');
   providerGroup.setAttribute('role', 'group');
@@ -155,7 +155,7 @@ function modelRow({onSettingsChange} = {}) {
       renderList();
       renderThinking();
       setOpen(false);
-      onSettingsChange?.();
+      onSettingsChange?.({kind: 'model', provider, selected, effort});
     } catch (error) {
       problem.replaceChildren(errorLine(failure(error, '/api/news/settings'), () => pick(id)));
     }
@@ -174,7 +174,7 @@ function modelRow({onSettingsChange} = {}) {
       effort = result.effort ?? nextEffort;
       if (selected) effortsMap[selected] = effort;
       renderThinking();
-      onSettingsChange?.();
+      onSettingsChange?.({kind: 'effort', provider, selected, effort});
     } catch (error) {
       if (seq !== loadSeq) return;
       effort = prev;
@@ -204,7 +204,7 @@ function modelRow({onSettingsChange} = {}) {
       renderList();
       renderThinking();
       await load(true);
-      onSettingsChange?.();
+      onSettingsChange?.({kind: 'provider', provider, selected, effort});
     } catch (error) {
       if (seq !== loadSeq) return;
       provider = prev;
@@ -232,6 +232,7 @@ function modelRow({onSettingsChange} = {}) {
       showLabel();
       renderList();
       renderThinking();
+      onModelsLoaded?.({provider, models, selected, effort, analysis: data.analysis || null});
     }, error => {
       if (seq !== loadSeq) return;
       models = [];
@@ -286,7 +287,182 @@ function formatCredit(value) {
   return Number(rounded.toFixed(2)).toString();
 }
 
-function preanalyzeSection(preanalyzer) {
+function analysisModelControl({onSettingsChange, requestModels} = {}) {
+  const box = node('div', 'news-analysis-model-box');
+  const button = node('button', 'news-analysis-model', '分析模型：跟随日常模型');
+  button.type = 'button';
+  button.setAttribute('aria-expanded', 'false');
+  const panel = node('div', 'news-analysis-model-panel');
+  panel.hidden = true;
+  const list = node('ul', 'news-analysis-model-list');
+  panel.append(list);
+  const problem = node('div', 'news-analysis-model-problem');
+  const thinkingBox = node('div', 'news-analysis-thinking-box');
+  thinkingBox.hidden = true;
+  const thinkingLabel = node('div', 'news-analysis-thinking-label', '思考强度');
+  const thinkingGroup = node('div', 'news-analysis-thinking');
+  thinkingGroup.setAttribute('role', 'group');
+  thinkingBox.append(thinkingLabel, thinkingGroup);
+  box.append(button, panel, problem, thinkingBox);
+
+  let models = [];
+  let followDefault = true;
+  let selected = null;
+  let effort = null;
+  let effortsMap = {};
+  let saveSeq = 0;
+
+  const showLabel = () => {
+    if (followDefault || !selected) {
+      button.textContent = '分析模型：跟随日常模型';
+      return;
+    }
+    const found = models.find(model => model.id === selected);
+    button.textContent = found ? `分析模型：${found.name || found.id}` : `分析模型：${selected}（不可用）`;
+  };
+
+  function renderThinking() {
+    if (followDefault || !selected) {
+      thinkingBox.hidden = true;
+      thinkingGroup.replaceChildren();
+      return;
+    }
+    const found = models.find(model => model.id === selected);
+    const thinking = found?.thinking;
+    if (!thinking || thinking.mode === 'none') {
+      thinkingBox.hidden = true;
+      thinkingGroup.replaceChildren();
+      return;
+    }
+    const title = thinking.mode === 'levels' ? '思考强度' : '思考模式';
+    thinkingBox.hidden = false;
+    thinkingLabel.textContent = title;
+    thinkingGroup.setAttribute('aria-label', `分析${title}`);
+    const options = Array.isArray(thinking.options) ? thinking.options : [];
+    if (thinking.mode === 'fixed') {
+      const level = options[0] || thinking.default || 'high';
+      const fixed = node('div', 'news-analysis-thinking-fixed', `固定开启（${level}，不支持关闭）`);
+      fixed.setAttribute('aria-disabled', 'true');
+      thinkingGroup.className = 'news-analysis-thinking-static';
+      thinkingGroup.replaceChildren(fixed);
+      return;
+    }
+    thinkingGroup.className = 'news-analysis-thinking';
+    const current = (effort && options.includes(effort))
+      ? effort
+      : (effortsMap[selected] && options.includes(effortsMap[selected]))
+        ? effortsMap[selected]
+        : thinking.default;
+    thinkingGroup.replaceChildren(...options.map(opt => {
+      const option = node('button', 'news-analysis-thinking-option', EFFORT_LABELS[opt] || opt);
+      option.type = 'button';
+      option.dataset.effort = opt;
+      option.setAttribute('aria-pressed', String(opt === current));
+      option.addEventListener('click', () => pickEffort(opt));
+      return option;
+    }));
+  }
+
+  function renderList() {
+    const items = [];
+    const followLi = node('li');
+    const followBtn = node('button', '', '跟随日常模型');
+    followBtn.type = 'button';
+    followBtn.dataset.followDefault = 'true';
+    if (followDefault) followBtn.setAttribute('aria-current', 'true');
+    followBtn.addEventListener('click', () => pick(null));
+    followLi.append(followBtn);
+    items.push(followLi);
+
+    for (const model of models) {
+      const item = node('li');
+      const choose = node('button', '', model.name || model.id);
+      choose.type = 'button';
+      if (!followDefault && model.id === selected) choose.setAttribute('aria-current', 'true');
+      choose.addEventListener('click', () => pick(model.id));
+      item.append(choose);
+      items.push(item);
+    }
+    list.replaceChildren(...items);
+  }
+
+  function setOpen(open) {
+    panel.hidden = !open;
+    button.setAttribute('aria-expanded', String(open));
+  }
+
+  async function pick(id) {
+    const seq = ++saveSeq;
+    problem.replaceChildren();
+    try {
+      const result = await postJSON('/api/news/settings', {scope: 'analysis', model: id});
+      if (seq !== saveSeq) return;
+      followDefault = Boolean(result.follow_default);
+      selected = result.selected ?? null;
+      effort = result.effort ?? null;
+      showLabel();
+      renderList();
+      renderThinking();
+      setOpen(false);
+      onSettingsChange?.();
+    } catch (error) {
+      if (seq !== saveSeq) return;
+      problem.replaceChildren(errorLine(failure(error, '/api/news/settings'), () => pick(id)));
+    }
+  }
+
+  async function pickEffort(nextEffort) {
+    if (followDefault || !selected) return;
+    if (nextEffort === effort && !problem.childElementCount) return;
+    const prev = effort;
+    const seq = ++saveSeq;
+    effort = nextEffort;
+    renderThinking();
+    problem.replaceChildren();
+    try {
+      const result = await postJSON('/api/news/settings', {scope: 'analysis', effort: nextEffort});
+      if (seq !== saveSeq) return;
+      effort = result.effort ?? nextEffort;
+      if (selected) effortsMap[selected] = effort;
+      renderThinking();
+      onSettingsChange?.();
+    } catch (error) {
+      if (seq !== saveSeq) return;
+      effort = prev;
+      renderThinking();
+      problem.replaceChildren(errorLine(failure(error, '/api/news/settings'), () => pickEffort(nextEffort)));
+    }
+  }
+
+  function sync({models: nextModels, analysis} = {}) {
+    if (Array.isArray(nextModels)) models = nextModels;
+    if (analysis && typeof analysis === 'object') {
+      followDefault = analysis.follow_default !== false && !analysis.selected;
+      selected = analysis.selected ?? null;
+      effort = analysis.effort ?? null;
+      effortsMap = (analysis.efforts && typeof analysis.efforts === 'object') ? {...analysis.efforts} : {};
+    }
+    showLabel();
+    renderList();
+    renderThinking();
+  }
+
+  button.addEventListener('click', () => {
+    const open = panel.hidden;
+    setOpen(open);
+    if (open && !models.length) requestModels?.();
+  });
+
+  renderList();
+  return {
+    box,
+    sync,
+    isFollowingDefault: () => followDefault,
+    close: () => setOpen(false),
+  };
+}
+
+function preanalyzeSection(preanalyzer, {analysisModel = null} = {}) {
   const box = node('div', 'news-preanalyze');
   const head = node('div', 'news-preanalyze-head');
   const title = node('span', 'news-preanalyze-title', '全篇预分析');
@@ -323,7 +499,7 @@ function preanalyzeSection(preanalyzer) {
   actions.append(actionBtn, restartBtn);
 
   const problem = node('div', 'news-preanalyze-problem');
-  box.append(head, meta, creditsRow, bar, lockBox, actions, problem);
+  box.append(...[head, analysisModel?.box, meta, creditsRow, bar, lockBox, actions, problem].filter(Boolean));
 
   let current = preanalyzer.getState();
   let mode = 'idle'; // 'idle' | 'running' | 'retry' | 'done' | 'locked' | 'disabled'
@@ -497,8 +673,22 @@ export function mountDock(layer, {onRetokenize, preanalyzer = null, onToggleChat
   const dock = node('div', 'news-dock');
   const menu = node('div', 'news-dock-menu');
   menu.hidden = true;
-  const model = modelRow({onSettingsChange: () => preanalyzer?.onSettingsChanged?.()});
-  const preanalyzeUi = preanalyzer ? preanalyzeSection(preanalyzer) : null;
+  let model;
+  const analysisModel = preanalyzer
+    ? analysisModelControl({
+      onSettingsChange: () => preanalyzer?.onSettingsChanged?.(),
+      requestModels: () => model?.load(),
+    })
+    : null;
+  model = modelRow({
+    onModelsLoaded: data => analysisModel?.sync(data),
+    onSettingsChange: ({kind} = {}) => {
+      if (!analysisModel || kind === 'provider' || analysisModel.isFollowingDefault()) {
+        preanalyzer?.onSettingsChanged?.();
+      }
+    },
+  });
+  const preanalyzeUi = preanalyzer ? preanalyzeSection(preanalyzer, {analysisModel}) : null;
   const errors = node('div', 'news-dock-errors');
   const retokenize = node('button', 'news-dock-action', '重新分词');
   retokenize.type = 'button';
@@ -558,6 +748,7 @@ export function mountDock(layer, {onRetokenize, preanalyzer = null, onToggleChat
       preanalyzer?.onMenuOpen?.();
     } else {
       model.close();
+      analysisModel?.close();
     }
   }
 
