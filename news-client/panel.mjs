@@ -242,10 +242,12 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     grammarLive.textContent = message;
   }
 
-  function grammarItem(data, run, kanzenMap) {
+  function grammarItem(data, run, kanzenMap, extraMap, getSentenceCtx) {
     const item = node('li', 'news-grammar-item');
     const kanzen = data.source === 'kanzen' && data.kanzen && data.kanzen.key ? data.kanzen : null;
+    const extra = !kanzen && data.extra && data.extra.key ? data.extra : null;
     if (kanzen) item.dataset.kanzen = kanzen.key;
+    if (extra) item.dataset.extraGrammar = extra.key;
     const line = node('div', 'news-grammar-line');
     const row = node('button', 'news-grammar-row');
     row.type = 'button';
@@ -370,6 +372,149 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
       return item;
     }
 
+    if (extra && extra.sync_configured) {
+      const actions = node('span', 'news-grammar-actions');
+      const errSlot = node('div', 'news-grammar-sync-err');
+      errSlot.hidden = true;
+      const eState = {
+        key: extra.key,
+        saved: Boolean(extra.saved),
+        hasSentence: Boolean(extra.has_sentence),
+        exampleCount: typeof extra.example_count === 'number' ? extra.example_count : 0,
+        busy: false,
+        undo: null,
+        error: null,
+      };
+      const isLive = () => run === analysisRun && state !== null;
+
+      const renderActions = () => {
+        if (eState.undo) {
+          const badgeText = eState.undo.action === 'remove_example' ? '已加例句' : '已保存';
+          const badge = node('span', 'news-grammar-saved', badgeText);
+          const undoBtn = node('button', 'news-grammar-undo', eState.busy ? '…' : '撤销');
+          undoBtn.type = 'button';
+          undoBtn.disabled = eState.busy;
+          undoBtn.setAttribute('aria-label', `撤销保存 ${data.form || extra.key}`);
+          undoBtn.addEventListener('click', commitExtraUndo);
+          actions.replaceChildren(badge, undoBtn);
+        } else if (eState.saved && eState.hasSentence) {
+          const badge = node('span', 'news-grammar-saved', '已保存');
+          actions.replaceChildren(badge);
+        } else if (eState.saved && !eState.hasSentence) {
+          const badge = node('span', 'news-grammar-saved-subtle', '已保存');
+          const btn = node('button', 'news-grammar-save is-append', eState.busy ? '…' : '+加例句');
+          btn.type = 'button';
+          btn.disabled = eState.busy;
+          btn.setAttribute('aria-label', `为 ${data.form || extra.key} 追加本句例句`);
+          btn.addEventListener('click', commitExtraSave);
+          actions.replaceChildren(badge, btn);
+        } else {
+          const btn = node('button', 'news-grammar-save', eState.busy ? '…' : '保存');
+          btn.type = 'button';
+          btn.disabled = eState.busy;
+          btn.setAttribute('aria-label', `保存拓展语法 ${data.form || extra.key}`);
+          btn.addEventListener('click', commitExtraSave);
+          actions.replaceChildren(btn);
+        }
+        if (eState.error) {
+          errSlot.hidden = false;
+          errSlot.replaceChildren(errorLine(eState.error, () => (eState.undo ? commitExtraUndo() : commitExtraSave())));
+        } else {
+          errSlot.hidden = true;
+          errSlot.replaceChildren();
+        }
+      };
+
+      async function commitExtraSave() {
+        if (!isLive() || eState.busy) return;
+        const ctx = getSentenceCtx ? getSentenceCtx() : {sentence: '', translation: ''};
+        if (!ctx.sentence) return;
+        eState.busy = true;
+        eState.error = null;
+        renderActions();
+        try {
+          const res = await postJSON('/api/news/grammar/extra/save', {
+            form: data.form || '',
+            level: data.level || '',
+            brief: data.brief || '',
+            connection: data.connection || '',
+            sentence: ctx.sentence,
+            translation: ctx.translation || '',
+            tz_offset_min: clientTzOffsetMin(),
+          });
+          if (!isLive()) return;
+          if (res?.state) {
+            eState.saved = Boolean(res.state.saved);
+            eState.hasSentence = Boolean(res.state.has_sentence);
+            eState.exampleCount = typeof res.state.example_count === 'number' ? res.state.example_count : eState.exampleCount;
+          } else {
+            eState.saved = true;
+            eState.hasSentence = true;
+          }
+          eState.undo = res?.undo || null;
+          announceGrammar(
+            res?.action === 'append_example'
+              ? `已为 ${data.form || eState.key} 追加本句例句`
+              : `已保存拓展语法 ${data.form || eState.key}`
+          );
+        } catch (error) {
+          if (!isLive()) return;
+          eState.error = grammarFailureInfo(error, '/api/news/grammar/extra/save');
+          announceGrammar(`保存拓展语法失败：${eState.error.reason}`);
+        } finally {
+          if (isLive()) {
+            eState.busy = false;
+            renderActions();
+          }
+        }
+      }
+
+      async function commitExtraUndo() {
+        if (!isLive() || eState.busy || !eState.undo) return;
+        eState.busy = true;
+        eState.error = null;
+        renderActions();
+        try {
+          const res = await postJSON('/api/news/grammar/extra/undo', eState.undo);
+          if (!isLive()) return;
+          if (res?.state) {
+            eState.saved = Boolean(res.state.saved);
+            eState.hasSentence = Boolean(res.state.has_sentence);
+            eState.exampleCount = typeof res.state.example_count === 'number' ? res.state.example_count : 0;
+          } else {
+            eState.saved = eState.undo.action === 'remove_example';
+            eState.hasSentence = false;
+          }
+          eState.undo = null;
+          announceGrammar(`已撤销 ${data.form || eState.key} 的保存`);
+        } catch (error) {
+          if (!isLive()) return;
+          eState.error = grammarFailureInfo(error, '/api/news/grammar/extra/undo');
+          announceGrammar(`撤销保存失败：${eState.error.reason}`);
+        } finally {
+          if (isLive()) {
+            eState.busy = false;
+            renderActions();
+          }
+        }
+      }
+
+      renderActions();
+      line.append(actions);
+      item.append(line, errSlot, detail);
+      if (extraMap) {
+        if (!extraMap.has(extra.key)) extraMap.set(extra.key, []);
+        extraMap.get(extra.key).push(st => {
+          if (eState.busy || eState.undo || !st) return;
+          eState.saved = Boolean(st.saved);
+          eState.hasSentence = Boolean(st.has_sentence);
+          if (typeof st.example_count === 'number') eState.exampleCount = st.example_count;
+          renderActions();
+        });
+      }
+      return item;
+    }
+
     item.append(line, detail);
     return item;
   }
@@ -389,11 +534,15 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const controller = analyzing = new AbortController();
     const current = () => run === analysisRun && !controller.signal.aborted;
     const kanzenMap = new Map();
+    const extraMap = new Map();
     const {sentenceId} = state;
     state.analysisText = '';
     setAnalysis('running');
 
     const sentence = marker.sentence(sentenceId);
+    const currentSentenceText = sentence.tokens.map(token => token.s).join('');
+    let currentTranslationText = '';
+    const getSentenceCtx = () => ({sentence: currentSentenceText, translation: currentTranslationText});
     const translation = section('news-panel-translation', '译文');
     translation.hidden = true;
     const breakdown = section('news-panel-breakdown', '句式拆解');
@@ -417,6 +566,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const handlers = {
       progress(data) { progress.textContent = data.text; },
       translation(data) {
+        currentTranslationText = (data.text || '').trim();
         translation.querySelector('.news-translation')?.remove();
         translation.append(node('p', 'news-translation', data.text || ''));
         translation.hidden = false;
@@ -446,7 +596,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
       grammar(data) {
         // Keep at most 1 core grammar item.
         if (list.children.length >= 1) return;
-        list.append(grammarItem(data, run, kanzenMap));
+        list.append(grammarItem(data, run, kanzenMap, extraMap, getSentenceCtx));
         grammar.hidden = false;
       },
       extra(data) {
@@ -459,17 +609,31 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
         status.replaceChildren();
         setAnalysis('done');
         analyzing = null;
-        if (kanzenMap.size > 0) {
+        if (kanzenMap.size > 0 || extraMap.size > 0) {
           const syncCtrl = grammarSyncAbort = new AbortController();
-          postJSON('/api/news/grammar/states', {keys: [...kanzenMap.keys()]}, {signal: syncCtrl.signal})
-            .then(res => {
-              if (syncCtrl.signal.aborted || run !== analysisRun || !res?.configured) return;
-              const statesObj = res.states || {};
-              for (const [k, updaters] of kanzenMap.entries()) {
-                for (const update of updaters) update(statesObj[k]);
-              }
-            })
-            .catch(() => {});
+          if (kanzenMap.size > 0) {
+            postJSON('/api/news/grammar/states', {keys: [...kanzenMap.keys()]}, {signal: syncCtrl.signal})
+              .then(res => {
+                if (syncCtrl.signal.aborted || run !== analysisRun || !res?.configured) return;
+                const statesObj = res.states || {};
+                for (const [k, updaters] of kanzenMap.entries()) {
+                  for (const update of updaters) update(statesObj[k]);
+                }
+              })
+              .catch(() => {});
+          }
+          if (extraMap.size > 0) {
+            const queryItems = [...extraMap.keys()].map(k => ({key: k, sentence: currentSentenceText}));
+            postJSON('/api/news/grammar/extra/states', {items: queryItems}, {signal: syncCtrl.signal})
+              .then(res => {
+                if (syncCtrl.signal.aborted || run !== analysisRun || !res?.configured) return;
+                const statesObj = res.states || {};
+                for (const [k, updaters] of extraMap.entries()) {
+                  for (const update of updaters) update(statesObj[k]);
+                }
+              })
+              .catch(() => {});
+          }
         }
         sendQueued();
       },

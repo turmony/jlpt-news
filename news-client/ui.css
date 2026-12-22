@@ -1148,7 +1148,7 @@
   align-items: center;
   gap: 6px;
 }
-.news-grammar-forget, .news-grammar-undo {
+.news-grammar-forget, .news-grammar-save, .news-grammar-undo {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -1176,16 +1176,38 @@
   background: color-mix(in srgb, var(--danger) 12%, transparent);
   color: var(--danger);
 }
+.news-grammar-save:hover:not(:disabled) {
+  border-color: color-mix(in srgb, var(--accent-ink) 45%, transparent);
+  background: color-mix(in srgb, var(--accent-ink) 12%, transparent);
+  color: var(--accent-ink);
+}
+.news-grammar-save.is-append {
+  border-color: color-mix(in srgb, var(--accent-ink) 35%, transparent);
+  background: color-mix(in srgb, var(--accent-ink) 10%, transparent);
+  color: var(--accent-ink);
+}
 .news-grammar-undo {
   background: var(--surface-solid);
   color: var(--text);
 }
-.news-grammar-forget:active:not(:disabled), .news-grammar-undo:active:not(:disabled) { transform: scale(0.96); }
-.news-grammar-forget:disabled, .news-grammar-undo:disabled { opacity: 0.6; cursor: default; }
+.news-grammar-forget:active:not(:disabled), .news-grammar-save:active:not(:disabled), .news-grammar-undo:active:not(:disabled) { transform: scale(0.96); }
+.news-grammar-forget:disabled, .news-grammar-save:disabled, .news-grammar-undo:disabled { opacity: 0.6; cursor: default; }
 .news-grammar-forgotten {
   color: var(--danger);
   font-size: 12.5px;
   font-weight: 700;
+  white-space: nowrap;
+}
+.news-grammar-saved {
+  color: var(--accent-ink);
+  font-size: 12.5px;
+  font-weight: 700;
+  white-space: nowrap;
+}
+.news-grammar-saved-subtle {
+  color: var(--muted);
+  font-size: 12px;
+  font-weight: 600;
   white-space: nowrap;
 }
 .news-grammar-sync-err { padding: 0 0 6px 2px; font-size: 13px; }
@@ -1194,7 +1216,7 @@
 .news-grammar-detail { padding: 0 0 8px 14px; font-size: 15px; }
 .news-grammar-source { margin-bottom: 4px !important; color: var(--accent-ink); font-size: 12.5px; font-weight: 600; }
 @media (pointer: coarse) {
-  .news-grammar-forget, .news-grammar-undo { min-block-size: 44px; padding: 6px 12px; }
+  .news-grammar-forget, .news-grammar-save, .news-grammar-undo { min-block-size: 44px; padding: 6px 12px; }
 }
 .news-panel-status .news-progress, .news-panel-status .news-error { margin: 12px 0 0; }
 .news-extra-text { white-space: pre-wrap; color: var(--muted); font-size: 15px; }

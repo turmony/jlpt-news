@@ -964,6 +964,35 @@ class NewsService:
         with _located('撤销语法忘了'):
             return self.grammar.undo(key, at)
 
+    def grammar_extra_states(self, data):
+        items = data.get('items')
+        with _located('拓展语法状态'):
+            return self.grammar.extra_states(items)
+
+    def grammar_extra_save(self, data):
+        tz_offset_min = data.get('tz_offset_min')
+        if tz_offset_min is not None and (type(tz_offset_min) is not int or not -840 <= tz_offset_min <= 840):
+            raise client_error('时区偏移无效')
+        with _located('保存拓展语法'):
+            return self.grammar.extra_save(
+                form=data.get('form'),
+                level=data.get('level') or '',
+                brief=data.get('brief') or '',
+                connection=data.get('connection') or '',
+                sentence=data.get('sentence'),
+                translation=data.get('translation') or '',
+                tz_offset_min=tz_offset_min,
+            )
+
+    def grammar_extra_undo(self, data):
+        with _located('撤销拓展语法'):
+            return self.grammar.extra_undo(
+                key=data.get('key'),
+                action=data.get('action'),
+                sentence=data.get('sentence') or '',
+                added_at=data.get('added_at') or '',
+            )
+
     # -- tokenizing ----------------------------------------------------------------
     def tokenize(self, data):
         """Sentences (token lists, no ids) for each paragraph the userscript found on a page."""
@@ -1107,12 +1136,12 @@ class NewsService:
         return ''.join(tokens), '' if start is None else ''.join(tokens[start:end + 1])
 
     # -- analysis ----------------------------------------------------------------
-    def _emit_analysis_event(self, emit, name, data):
+    def _emit_analysis_event(self, emit, name, data, sentence=''):
         if name == 'grammar':
-            data = self.grammar.enrich_item(data)
+            data = self.grammar.enrich_item(data, sentence=sentence)
         emit(name, data)
 
-    def _replay_cached_analysis(self, cached, emit):
+    def _replay_cached_analysis(self, cached, emit, sentence=''):
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
         has_translation = any(
@@ -1126,7 +1155,7 @@ class NewsService:
             for idx, (name, data) in enumerate(cached_events):
                 if name == 'grammar' and idx not in keep_grammar:
                     continue
-                self._emit_analysis_event(emit, name, data)
+                self._emit_analysis_event(emit, name, data, sentence=sentence)
             emit('done', {'analysis_text': cached})
             return True
         return False
@@ -1166,7 +1195,7 @@ class NewsService:
             provider, hub, model, effort = self._model()
             cache_key = self._analysis_cache_key(provider, model, effort, paragraph, sentence, selection, context=context)
             cached = self.store.analysis_get(cache_key)
-            if cached is not None and self._replay_cached_analysis(cached, emit):
+            if cached is not None and self._replay_cached_analysis(cached, emit, sentence=sentence):
                 return
 
             # If a background pre-analysis (or another identical request) is already running this
@@ -1175,15 +1204,15 @@ class NewsService:
             if not owned:
                 self._progress(emit, 'model', '等待模型回应…')
                 shared_text = self._wait_inflight(entry, emit=emit)
-                if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
+                if shared_text is not None and self._replay_cached_analysis(shared_text, emit, sentence=sentence):
                     return
                 cached = self.store.analysis_get(cache_key)
-                if cached is not None and self._replay_cached_analysis(cached, emit):
+                if cached is not None and self._replay_cached_analysis(cached, emit, sentence=sentence):
                     return
                 entry, owned = self._claim_or_get_inflight(cache_key)
                 if not owned:
                     shared_text = self._wait_inflight(entry, emit=emit)
-                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit):
+                    if shared_text is not None and self._replay_cached_analysis(shared_text, emit, sentence=sentence):
                         return
                     entry = None
 
@@ -1204,7 +1233,7 @@ class NewsService:
                         if grammar_emitted[0] >= MAX_GRAMMAR_ITEMS:
                             continue
                         grammar_emitted[0] += 1
-                    self._emit_analysis_event(emit, name, data)
+                    self._emit_analysis_event(emit, name, data, sentence=sentence)
                     emitted_any = True
                 return emitted_any
 

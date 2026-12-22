@@ -41,6 +41,7 @@ class FakeGrammarGateway:
             'mistakes': {'03_错题与复习/test.md': {'content': '# note', 'sha256': 'abc', 'updatedAt': '2026-12-10T10:00:00+08:00', 'baseSha256': None, 'deleted': False, 'deletedAt': None, 'device': 'PC'}},
             'preferences': {'updatedAt': '2026-12-10T10:00:00+08:00', 'values': {'masteryThreshold': 3, 'undoWindowSec': 5, 'forgetCooldownSec': 10}},
             'bookmarks': {'updatedAt': None, 'sha256': None, 'data': {'items': ['b1']}},
+            'extraGrammar': {'schemaVersion': 1, 'updatedAt': None, 'items': {}, 'tombstones': {}},
         }
 
         gw = self
@@ -119,6 +120,24 @@ class FakeGrammarGateway:
                             if r_item and r_item.get('examMissCount'):
                                 meta['examMissCount'] = r_item['examMissCount']
                             items[k] = recompute_review_item_stats(meta, combined)
+                        incoming_eg = ((body.get('data') or {}).get('extraGrammar') or {}).get('items') or {}
+                        eg = gw.bundle.setdefault('extraGrammar', {'schemaVersion': 1, 'updatedAt': None, 'items': {}, 'tombstones': {}})
+                        eg_items = eg.setdefault('items', {})
+                        for k, c_item in incoming_eg.items():
+                            r_item = eg_items.get(k)
+                            combined_ex = list(r_item.get('examples', []) if r_item else []) + list(c_item.get('examples') or [])
+                            deduped = {}
+                            for ex in combined_ex:
+                                s = (ex.get('sentence') or '').strip()
+                                if s and s not in deduped:
+                                    deduped[s] = ex
+                            merged_item = copy.deepcopy(r_item) if r_item else copy.deepcopy(c_item)
+                            for fld in ('key', 'form', 'level', 'brief', 'connection'):
+                                if c_item.get(fld) and not merged_item.get(fld):
+                                    merged_item[fld] = c_item[fld]
+                            merged_item['examples'] = list(deduped.values())
+                            merged_item['updatedAt'] = c_item.get('updatedAt') or merged_item.get('updatedAt')
+                            eg_items[k] = merged_item
                         gw.rev += 1
                         return self._reply(200, {
                             'ok': True,
@@ -431,6 +450,83 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
         g_miss = [d for n, d in events_m if n == 'grammar'][0]
         self.assertNotIn('source', g_miss)
         self.assertEqual(g_miss['confusable'], '〜かもしれない')
+        self.assertEqual(g_miss['extra']['key'], 'おそれがある')
+        self.assertFalse(g_miss['extra']['saved'])
+        self.assertTrue(g_miss['extra']['sync_configured'])
+
+        # Save unmatched extra grammar + check states + append second sentence + undo both via CORS HTTP routes
+        st_es, raw_es = post('/api/news/grammar/extra/save', {
+            'form': '〜おそれがある',
+            'level': 'N3',
+            'brief': '有…的可能',
+            'connection': '动辞书形+おそれがある',
+            'sentence': '雨が降るおそれがある。',
+            'translation': '有可能下雨。',
+            'tz_offset_min': 480,
+        })
+        self.assertEqual(st_es, 200)
+        es1 = json.loads(raw_es)
+        self.assertEqual(es1['action'], 'create_item')
+        self.assertTrue(es1['state']['saved'])
+        self.assertTrue(es1['state']['has_sentence'])
+        self.assertEqual(es1['state']['example_count'], 1)
+        self.assertEqual(gw.bundle['extraGrammar']['items']['おそれがある']['form'], '～おそれがある')
+
+        # Duplicate save on same sentence is a no-op
+        st_dup, raw_dup = post('/api/news/grammar/extra/save', {
+            'form': '〜おそれがある',
+            'level': 'N3',
+            'brief': '有…的可能',
+            'connection': '动辞书形+おそれがある',
+            'sentence': '雨が降るおそれがある。',
+            'translation': '有可能下雨。',
+            'tz_offset_min': 480,
+        })
+        self.assertEqual(st_dup, 200)
+        self.assertEqual(json.loads(raw_dup)['action'], 'noop')
+
+        # Query states for a new sentence shows saved=True, has_sentence=False
+        st_q, raw_q = post('/api/news/grammar/extra/states', {
+            'items': [{'key': 'おそれがある', 'sentence': '大雪になるおそれがある。'}],
+        })
+        self.assertEqual(st_q, 200)
+        q_state = json.loads(raw_q)['states']['おそれがある']
+        self.assertTrue(q_state['saved'])
+        self.assertFalse(q_state['has_sentence'])
+        self.assertEqual(q_state['example_count'], 1)
+
+        # Append second sentence then undo only the second sentence
+        st_ap, raw_ap = post('/api/news/grammar/extra/save', {
+            'form': '〜おそれがある',
+            'level': 'N2',
+            'brief': '有…的可能',
+            'connection': '动辞书形+おそれがある',
+            'sentence': '大雪になるおそれがある。',
+            'translation': '有可能下大雪。',
+            'tz_offset_min': 480,
+        })
+        self.assertEqual(st_ap, 200)
+        ap = json.loads(raw_ap)
+        self.assertEqual(ap['action'], 'append_example')
+        self.assertEqual(ap['state']['example_count'], 2)
+
+        st_u1, raw_u1 = post('/api/news/grammar/extra/undo', ap['undo'])
+        self.assertEqual(st_u1, 200)
+        u1 = json.loads(raw_u1)
+        self.assertTrue(u1['state']['saved'])
+        self.assertFalse(u1['state']['has_sentence'])
+        self.assertEqual(u1['state']['example_count'], 1)
+
+        # Undo initial creation removes the item cleanly
+        st_u2, raw_u2 = post('/api/news/grammar/extra/undo', es1['undo'])
+        self.assertEqual(st_u2, 200)
+        u2 = json.loads(raw_u2)
+        self.assertFalse(u2['state']['saved'])
+        self.assertNotIn('おそれがある', gw.bundle['extraGrammar']['items'])
+
+        # Unlisted origin rejected with 403
+        st_ebad, _ = post('/api/news/grammar/extra/save', {'form': '〜おそれがある', 'sentence': '例文。'}, origin='https://evil.example')
+        self.assertEqual(st_ebad, 403)
 
         # Forget + states + undo via CORS HTTP routes
         st, body = post('/api/news/grammar/forget', {'key': 'N2:1-01-2', 'tz_offset_min': 480})

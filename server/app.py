@@ -260,6 +260,12 @@ def create_server(app, address):
                     return self.reply(200, svc.grammar_forget(body()))
                 if path == '/grammar/undo' and post:
                     return self.reply(200, svc.grammar_undo(body()))
+                if path == '/grammar/extra/states' and post:
+                    return self.reply(200, svc.grammar_extra_states(body()))
+                if path == '/grammar/extra/save' and post:
+                    return self.reply(200, svc.grammar_extra_save(body()))
+                if path == '/grammar/extra/undo' and post:
+                    return self.reply(200, svc.grammar_extra_undo(body()))
                 if path == '/tokenize' and post:
                     return self.reply(200, svc.tokenize(body()))
                 if path == '/analyze' and post:

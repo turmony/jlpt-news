@@ -29,7 +29,9 @@ from .news_errors import NewsError
 DEFAULT_TIMEOUT = 12
 SYNC_PULL_TTL = 15
 MAX_HISTORY_ENTRIES = 2000
+MAX_EXTRA_GRAMMAR_EXAMPLES = 50
 VALID_LEVELS = ('N4', 'N3', 'N2', 'N1')
+EXTRA_VALID_LEVELS = ('N1', 'N2', 'N3', 'N4', '其他')
 _LEVEL_NUM = {'N5': 5, 'N4': 4, 'N3': 3, 'N2': 2, 'N1': 1}
 _KEY_RE = re.compile(r'^(N[1-4]):([A-Za-z0-9_-]{1,32})$')
 _TILDE_RE = re.compile(r'[〜～~]+')
@@ -85,6 +87,51 @@ def strip_copula(norm: str) -> str:
         if len(norm) > len(suffix) + 1 and norm.endswith(suffix):
             return norm[:-len(suffix)]
     return norm
+
+
+def normalize_extra_grammar_key(raw: str) -> str:
+    return normalize_grammar_key(raw)[:80]
+
+
+def normalize_extra_level(raw: str) -> str:
+    if not isinstance(raw, str):
+        return '其他'
+    upper = raw.strip().upper()
+    return upper if upper in VALID_LEVELS else '其他'
+
+
+def _normalize_single_line(raw: str | None, max_len: int) -> str:
+    if not isinstance(raw, str):
+        return ''
+    cleaned = re.sub(r'[\r\n]+', ' ', raw)
+    cleaned = re.sub(r'\s+', ' ', cleaned).strip()
+    return cleaned[:max_len]
+
+
+def _normalize_display_form(raw: str | None, key: str) -> str:
+    s = _normalize_single_line(raw, 120)
+    if not s:
+        return f'～{key}'
+    s = s.replace('〜', '～')
+    return s
+
+
+def _compact_extra_state(item: dict | None, sentence: str = '') -> dict:
+    if not isinstance(item, dict):
+        return {'saved': False, 'has_sentence': False, 'example_count': 0}
+    examples = item.get('examples') if isinstance(item.get('examples'), list) else []
+    norm_sentence = _normalize_single_line(sentence, 1000)
+    has_sentence = False
+    if norm_sentence:
+        has_sentence = any(
+            isinstance(e, dict) and _normalize_single_line(e.get('sentence'), 1000) == norm_sentence
+            for e in examples
+        )
+    return {
+        'saved': True,
+        'has_sentence': has_sentence,
+        'example_count': len(examples),
+    }
 
 
 def _parse_iso_ms(iso: str | None) -> float | None:
@@ -306,6 +353,7 @@ class GrammarBridge:
         self._index: KanzenIndex | None = None
         self._index_mtime: float | None = None
         self._review_items: dict[str, dict] = {}
+        self._extra_items: dict[str, dict] = {}
         self._last_pull: float = 0.0
 
     @property
@@ -333,16 +381,29 @@ class GrammarBridge:
             except (OSError, ValueError):
                 return None
 
-    def enrich_item(self, item: dict) -> dict:
-        """Enrich an AnalysisParser grammar item with Kanzen N4–N1 data when matched."""
+    def enrich_item(self, item: dict, sentence: str = '') -> dict:
+        """Enrich an AnalysisParser grammar item with Kanzen N4–N1 data when matched,
+        or extra-grammar save metadata when unmatched."""
         if not isinstance(item, dict):
             return item
         index = self._get_index()
-        if index is None:
-            return item
-        hit = index.match(item.get('form', ''), item.get('level', ''))
+        hit = index.match(item.get('form', ''), item.get('level', '')) if index is not None else None
         if hit is None:
-            return item
+            key = normalize_extra_grammar_key(item.get('form', ''))
+            if not key:
+                return item
+            with self._lock:
+                cached_extra = self._extra_items.get(key)
+            extra_state = _compact_extra_state(cached_extra, sentence)
+            enriched = dict(item)
+            enriched['extra'] = {
+                'key': key,
+                'saved': extra_state['saved'],
+                'has_sentence': extra_state['has_sentence'],
+                'example_count': extra_state['example_count'],
+                'sync_configured': self.sync_configured,
+            }
+            return enriched
 
         with self._lock:
             cached = self._review_items.get(hit['key'])
@@ -408,16 +469,24 @@ class GrammarBridge:
             return
         rl = bundle_data.get('reviewLog')
         items = rl.get('items') if isinstance(rl, dict) else None
-        if isinstance(items, dict):
-            with self._lock:
+        eg = bundle_data.get('extraGrammar')
+        eg_items = eg.get('items') if isinstance(eg, dict) else None
+        with self._lock:
+            if isinstance(items, dict):
                 self._review_items = dict(items)
+            if isinstance(eg_items, dict):
+                self._extra_items = dict(eg_items)
+            if isinstance(items, dict) or isinstance(eg_items, dict):
                 self._last_pull = self.now()
 
     def _pull_sync(self, force: bool = False) -> tuple[str | None, dict]:
         with self._lock:
             fresh = self._last_pull > 0 and (self.now() - self._last_pull) < self.pull_ttl
         if not force and fresh:
-            return None, {'reviewLog': {'items': dict(self._review_items)}}
+            return None, {
+                'reviewLog': {'items': dict(self._review_items)},
+                'extraGrammar': {'items': dict(self._extra_items)},
+            }
         _status, resp = self._http_json('GET', '/api/sync')
         if not isinstance(resp, dict) or not resp.get('ok'):
             raise NewsError('grammar', '语法同步数据异常', retryable=True)
@@ -598,3 +667,234 @@ class GrammarBridge:
             return {'key': meta['key'], 'state': _compact_state(final_item)}
 
         raise NewsError('grammar', '语法同步版本冲突，请重试', retryable=True)
+
+    # -- extra grammar (02_语法笔记/阅读拓展语法.md via extraGrammar sync) ----
+    def extra_states(self, items: list[dict]) -> dict:
+        if not isinstance(items, list) or len(items) > 50:
+            raise _client_error('拓展语法查询列表无效')
+        cleaned: list[tuple[str, str]] = []
+        for entry in items:
+            if not isinstance(entry, dict):
+                raise _client_error('拓展语法查询参数无效')
+            raw_key = entry.get('key') or entry.get('form') or ''
+            key = normalize_extra_grammar_key(raw_key)
+            if not key:
+                raise _client_error('拓展语法标识无效')
+            sentence = _normalize_single_line(entry.get('sentence') or '', 1000)
+            cleaned.append((key, sentence))
+        if not self.sync_configured:
+            return {'configured': False, 'states': {}}
+        try:
+            self._pull_sync(force=False)
+        except NewsError:
+            with self._lock:
+                if self._last_pull == 0:
+                    raise
+        with self._lock:
+            out = {k: _compact_extra_state(self._extra_items.get(k), s) for k, s in cleaned}
+        return {'configured': True, 'states': out}
+
+    def extra_save(
+        self,
+        form: str,
+        level: str = '',
+        brief: str = '',
+        connection: str = '',
+        sentence: str = '',
+        translation: str = '',
+        tz_offset_min: int | None = None,
+    ) -> dict:
+        if not isinstance(form, str) or not form.strip() or len(form) > 120:
+            raise _client_error('语法形式无效')
+        key = normalize_extra_grammar_key(form)
+        if not key:
+            raise _client_error('语法形式无效')
+        if not isinstance(sentence, str) or not sentence.strip() or len(sentence) > 1000:
+            raise _client_error('原句无效')
+        if level is not None and (not isinstance(level, str) or len(level) > 20):
+            raise _client_error('语法级别无效')
+        if brief is not None and (not isinstance(brief, str) or len(brief) > 300):
+            raise _client_error('语法释义无效')
+        if connection is not None and (not isinstance(connection, str) or len(connection) > 300):
+            raise _client_error('接续说明无效')
+        if translation is not None and (not isinstance(translation, str) or len(translation) > 1000):
+            raise _client_error('原句译文无效')
+
+        norm_sentence = _normalize_single_line(sentence, 1000)
+        if not norm_sentence:
+            raise _client_error('原句无效')
+        norm_translation = _normalize_single_line(translation or '', 1000)
+        norm_level = normalize_extra_level(level or '')
+        norm_brief = _normalize_single_line(brief or '', 300)
+        norm_conn = _normalize_single_line(connection or '', 300)
+        display_form = _normalize_display_form(form, key)
+
+        _rev, bundle = self._pull_sync(force=True)
+        remote_items = ((bundle.get('extraGrammar') or {}).get('items')) or {}
+        existing = remote_items.get(key) if isinstance(remote_items, dict) else None
+        existed_before = isinstance(existing, dict)
+
+        if existed_before:
+            cur_state = _compact_extra_state(existing, norm_sentence)
+            if cur_state['has_sentence']:
+                return {
+                    'key': key,
+                    'action': 'noop',
+                    'state': cur_state,
+                    'undo': None,
+                }
+
+        iso_now = _format_local_iso(self.now(), tz_offset_min)
+        if existed_before:
+            item_form = _normalize_single_line(existing.get('form'), 120) or display_form
+            existing_level = normalize_extra_level(existing.get('level') or '')
+            item_level = existing_level if existing_level != '其他' else norm_level
+            item_brief = _normalize_single_line(existing.get('brief'), 300) or norm_brief
+            item_conn = _normalize_single_line(existing.get('connection'), 300) or norm_conn
+            item_created = existing.get('createdAt') or iso_now
+            commit_msg = f'新闻阅读追加拓展语法例句：{item_form}'
+            action = 'append_example'
+            undo_action = 'remove_example'
+        else:
+            item_form = display_form
+            item_level = norm_level
+            item_brief = norm_brief
+            item_conn = norm_conn
+            item_created = iso_now
+            commit_msg = f'新闻阅读保存拓展语法：{item_form}'
+            action = 'create_item'
+            undo_action = 'delete_item'
+
+        payload = {
+            'mode': 'merge',
+            'deviceName': 'jlpt-news',
+            'clientId': 'jlpt-news',
+            'commitMessage': commit_msg,
+            'data': {
+                'schemaVersion': 1,
+                'extraGrammar': {
+                    'schemaVersion': 1,
+                    'updatedAt': iso_now,
+                    'items': {
+                        key: {
+                            'key': key,
+                            'form': item_form,
+                            'level': item_level,
+                            'brief': item_brief,
+                            'connection': item_conn,
+                            'createdAt': item_created,
+                            'updatedAt': iso_now,
+                            'examples': [{
+                                'sentence': norm_sentence,
+                                'translation': norm_translation,
+                                'addedAt': iso_now,
+                            }],
+                        },
+                    },
+                },
+            },
+        }
+        _status, resp = self._http_json('POST', '/api/sync', payload)
+        if not isinstance(resp, dict) or not resp.get('ok'):
+            raise NewsError('grammar', '拓展语法同步写入失败', retryable=True)
+        data = resp.get('data') if isinstance(resp.get('data'), dict) else {}
+        self._update_mirror(data)
+        saved_item = ((data.get('extraGrammar') or {}).get('items') or {}).get(key)
+        return {
+            'key': key,
+            'action': action,
+            'state': _compact_extra_state(saved_item, norm_sentence),
+            'undo': {
+                'key': key,
+                'action': undo_action,
+                'sentence': norm_sentence,
+                'added_at': iso_now,
+            },
+        }
+
+    def extra_undo(self, key: str, action: str, sentence: str = '', added_at: str = '') -> dict:
+        if not isinstance(key, str):
+            raise _client_error('拓展语法标识无效')
+        norm_key = normalize_extra_grammar_key(key)
+        if not norm_key:
+            raise _client_error('拓展语法标识无效')
+        if action not in ('delete_item', 'remove_example'):
+            raise _client_error('撤销操作无效')
+        if sentence is not None and (not isinstance(sentence, str) or len(sentence) > 1000):
+            raise _client_error('撤销原句无效')
+        if added_at is not None and (not isinstance(added_at, str) or len(added_at) > 64):
+            raise _client_error('撤销时间戳无效')
+
+        norm_sentence = _normalize_single_line(sentence or '', 1000)
+        target_added_at = (added_at or '').strip()
+
+        head_rev, bundle = self._pull_sync(force=True)
+        for attempt in range(2):
+            updated = copy.deepcopy(bundle)
+            eg = updated.setdefault('extraGrammar', {'schemaVersion': 1, 'updatedAt': None, 'items': {}, 'tombstones': {}})
+            items = eg.setdefault('items', {})
+            existing = items.get(norm_key)
+            if not isinstance(existing, dict):
+                return {'key': norm_key, 'state': _compact_extra_state(None, norm_sentence)}
+
+            examples = existing.get('examples') if isinstance(existing.get('examples'), list) else []
+            remaining = [
+                e for e in examples
+                if not (isinstance(e, dict) and _normalize_single_line(e.get('sentence'), 1000) == norm_sentence)
+            ] if norm_sentence else list(examples)
+
+            if action == 'delete_item':
+                if not remaining:
+                    del items[norm_key]
+                else:
+                    # Another device added another example in the meantime; keep those examples.
+                    next_item = copy.deepcopy(existing)
+                    next_item['examples'] = remaining
+                    ex_times = [e.get('addedAt') for e in remaining if isinstance(e, dict) and e.get('addedAt')]
+                    if ex_times:
+                        next_item['updatedAt'] = ex_times[-1]
+                    items[norm_key] = next_item
+            else:
+                if len(remaining) == len(examples):
+                    return {'key': norm_key, 'state': _compact_extra_state(existing, norm_sentence)}
+                if not remaining and target_added_at and existing.get('createdAt') == target_added_at:
+                    del items[norm_key]
+                else:
+                    next_item = copy.deepcopy(existing)
+                    next_item['examples'] = remaining
+                    ex_times = [e.get('addedAt') for e in remaining if isinstance(e, dict) and e.get('addedAt')]
+                    if ex_times:
+                        next_item['updatedAt'] = ex_times[-1]
+                    elif next_item.get('createdAt'):
+                        next_item['updatedAt'] = next_item['createdAt']
+                    items[norm_key] = next_item
+
+            iso_now = _format_local_iso(self.now(), 480)
+            eg['updatedAt'] = iso_now
+            commit_body = {
+                'mode': 'commit',
+                'deviceName': 'jlpt-news',
+                'clientId': 'jlpt-news',
+                'commitMessage': f'新闻阅读撤销拓展语法：{norm_key}',
+                'data': updated,
+            }
+            if head_rev:
+                commit_body['expectedHeadRevisionId'] = head_rev
+
+            status, resp = self._http_json('POST', '/api/sync', commit_body, allow_conflict=True)
+            if status == 409 and attempt == 0 and isinstance(resp, dict):
+                cur_meta = resp.get('currentMeta') if isinstance(resp.get('currentMeta'), dict) else {}
+                cur_data = resp.get('currentData') if isinstance(resp.get('currentData'), dict) else None
+                if cur_data is not None:
+                    head_rev = cur_meta.get('headRevisionId')
+                    bundle = cur_data
+                    continue
+                raise NewsError('grammar', '拓展语法同步版本冲突，请重试', retryable=True)
+            if status != 200 or not isinstance(resp, dict) or not resp.get('ok'):
+                raise NewsError('grammar', '撤销拓展语法失败', retryable=True)
+            resp_data = resp.get('data') if isinstance(resp.get('data'), dict) else updated
+            self._update_mirror(resp_data)
+            final_item = ((resp_data.get('extraGrammar') or {}).get('items') or {}).get(norm_key)
+            return {'key': norm_key, 'state': _compact_extra_state(final_item, norm_sentence)}
+
+        raise NewsError('grammar', '拓展语法同步版本冲突，请重试', retryable=True)

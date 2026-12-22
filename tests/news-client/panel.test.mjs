@@ -614,3 +614,113 @@ test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 
   );
   assert.equal(layer.find(n => n.classList.contains('news-panel-sentence')).textContent, '早めの備え');
 });
+
+test('unmatched extra grammar supports one-click save, undo, and cross-article example append', async () => {
+  const s1 = makeSSEStream();
+  const s2 = makeSSEStream();
+  const calls = [];
+  let analyzeCalls = 0;
+
+  globalThis.fetch = async (url, init) => {
+    const u = String(url);
+    if (u.endsWith('/api/news/analyze')) return (++analyzeCalls === 1 ? s1.response('a1') : s2.response('a2'));
+    const body = JSON.parse(init.body);
+    calls.push([u.replace('https://news.test', ''), body]);
+    if (u.endsWith('/api/news/grammar/extra/states')) {
+      if (analyzeCalls === 1) {
+        return new Response(JSON.stringify({
+          configured: true,
+          states: {'おそれがある': {saved: false, has_sentence: false, example_count: 0}},
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({
+        configured: true,
+        states: {'おそれがある': {saved: true, has_sentence: false, example_count: 1}},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    if (u.endsWith('/api/news/grammar/extra/save')) {
+      if (analyzeCalls === 1) {
+        return new Response(JSON.stringify({
+          key: 'おそれがある',
+          action: 'create_item',
+          state: {saved: true, has_sentence: true, example_count: 1},
+          undo: {key: 'おそれがある', action: 'delete_item', sentence: body.sentence, added_at: '2026-12-22T18:00:00+08:00'},
+        }), {status: 200, headers: {'content-type': 'application/json'}});
+      }
+      return new Response(JSON.stringify({
+        key: 'おそれがある',
+        action: 'append_example',
+        state: {saved: true, has_sentence: true, example_count: 2},
+        undo: {key: 'おそれがある', action: 'remove_example', sentence: body.sentence, added_at: '2026-12-22T18:05:00+08:00'},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    if (u.endsWith('/api/news/grammar/extra/undo')) {
+      const removedOnly = body.action === 'remove_example';
+      return new Response(JSON.stringify({
+        key: 'おそれがある',
+        state: {saved: removedOnly, has_sentence: false, example_count: removedOnly ? 1 : 0},
+      }), {status: 200, headers: {'content-type': 'application/json'}});
+    }
+    return new Response('{}', {status: 200});
+  };
+
+  // Sentence 1: brand-new unmatched grammar -> 保存 -> 已保存 + 撤销 -> 撤销 back to 保存
+  selectSentence();
+  s1.push('translation', {text: '台风以强劲势力接近。'}, 1);
+  s1.push('grammar', {
+    form: '〜おそれがある',
+    level: 'N2',
+    brief: '有……的可能',
+    connection: '動辞書形 + おそれがある',
+    usage: '表示可能发生不好的事',
+    extra: {key: 'おそれがある', saved: false, has_sentence: false, example_count: 0, sync_configured: true},
+  }, 2);
+  s1.push('done', {analysis_text: '<analysis/>'}, 3);
+  s1.close();
+  await tick(40);
+
+  const item1 = layer.find(n => n.classList.contains('news-grammar-item'));
+  const saveBtn1 = item1.find(n => n.classList.contains('news-grammar-save'));
+  assert.ok(saveBtn1);
+  assert.equal(saveBtn1.textContent, '保存');
+
+  saveBtn1.click();
+  await tick(40);
+  assert.equal(item1.find(n => n.classList.contains('news-grammar-saved')).textContent, '已保存');
+  const savePayload = calls.find(c => c[0] === '/api/news/grammar/extra/save')[1];
+  assert.equal(savePayload.sentence, '台風は強い勢力で');
+  assert.equal(savePayload.translation, '台风以强劲势力接近。');
+
+  const undoBtn1 = item1.find(n => n.classList.contains('news-grammar-undo'));
+  undoBtn1.click();
+  await tick(40);
+  assert.equal(item1.find(n => n.classList.contains('news-grammar-save')).textContent, '保存');
+
+  // Sentence 2: same grammar already saved with another sentence -> 已保存 + +加例句 -> 已加例句 + 撤销
+  const nextBtn = layer.findAll(n => n.classList.contains('news-panel-nav-btn'))[1];
+  nextBtn.click();
+  s2.push('translation', {text: '早做准备。'}, 1);
+  s2.push('grammar', {
+    form: '〜おそれがある',
+    level: 'N2',
+    brief: '有……的可能',
+    connection: '動辞書形 + おそれがある',
+    usage: '可能发生坏事',
+    extra: {key: 'おそれがある', saved: false, has_sentence: false, example_count: 0, sync_configured: true},
+  }, 2);
+  s2.push('done', {analysis_text: '<analysis/>'}, 3);
+  s2.close();
+  await tick(40);
+
+  const item2 = layer.find(n => n.classList.contains('news-grammar-item'));
+  assert.equal(item2.find(n => n.classList.contains('news-grammar-saved-subtle')).textContent, '已保存');
+  const appendBtn = item2.find(n => n.classList.contains('news-grammar-save'));
+  assert.equal(appendBtn.textContent, '+加例句');
+
+  appendBtn.click();
+  await tick(40);
+  assert.equal(item2.find(n => n.classList.contains('news-grammar-saved')).textContent, '已加例句');
+  item2.find(n => n.classList.contains('news-grammar-undo')).click();
+  await tick(40);
+  assert.equal(item2.find(n => n.classList.contains('news-grammar-save')).textContent, '+加例句');
+});
