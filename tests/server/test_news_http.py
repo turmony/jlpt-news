@@ -360,6 +360,151 @@ class CodeBuddyProviderTests(NewsHTTPBase):
         self.assertEqual((err['stage'], err['reason'], err['retryable']), ('model', '当前模型不可用，请重新选择', False))
         self.assertEqual(self.fake.requests, [])
 
+    def test_gloss_newer_seq_cancels_inflight_older_request_and_frees_slot(self):
+        self.use(script=[('silent', 5), ('chunks', ['<meaning>三字词</meaning>'], 0)], first_timeout=5, total_timeout=10)
+        self.svc.slots = threading.BoundedSemaphore(1)
+        self.login()
+        first_res = []
+
+        def call_old():
+            resp = self.request('/api/news/gloss', {
+                'lemma': 'あ', 'reading': 'あ', 'pos': '名詞', 'cancel_key': 'tab-1', 'seq': 1,
+            })
+            first_res.append((resp.status, resp.read()))
+
+        t = threading.Thread(target=call_old)
+        t.start()
+        self.assertTrue(self.fake.wait_requests(1, timeout=2))
+
+        # Newer seq for same cancel_key must abort seq=1, free the single slot, and succeed.
+        body = self.json('/api/news/gloss', {
+            'lemma': 'あいう', 'reading': 'あいう', 'pos': '名詞', 'cancel_key': 'tab-1', 'seq': 2,
+        })
+        self.assertEqual(body, {'meaning': '三字词'})
+        t.join(2)
+        self.assertEqual(first_res[0][0], 499)
+        self.assertTrue(self.fake.wait_disconnect(timeout=2))
+
+    def test_gloss_cancel_endpoint_is_scoped_and_rejects_stale_seq(self):
+        self.use(script=[('silent', 5), ('chunks', ['<meaning>其他词</meaning>'], 0)], first_timeout=5, total_timeout=10)
+        self.login()
+        res_a = []
+
+        def call_a():
+            resp = self.request('/api/news/gloss', {
+                'lemma': 'あ', 'reading': 'あ', 'pos': '名詞', 'cancel_key': 'tab-a', 'seq': 2,
+            })
+            res_a.append(resp.status)
+
+        t = threading.Thread(target=call_a)
+        t.start()
+        self.assertTrue(self.fake.wait_requests(1, timeout=2))
+
+        # Cancelling a different cancel_key or an older seq must not touch tab-a seq=2.
+        self.assertEqual(self.json('/api/news/cancel', {'cancel_key': 'tab-b', 'seq': 99}), {})
+        self.assertEqual(self.json('/api/news/cancel', {'cancel_key': 'tab-a', 'seq': 1}), {})
+        self.assertTrue(t.is_alive())
+
+        # Cancelling tab-a seq=2 aborts it cleanly.
+        self.assertEqual(self.json('/api/news/cancel', {'cancel_key': 'tab-a', 'seq': 2}), {})
+        t.join(2)
+        self.assertEqual(res_a, [499])
+        self.assertTrue(self.fake.wait_disconnect(timeout=2))
+
+        # Stale seq=1 sent afterwards is rejected immediately without contacting hub.
+        before = len(self.fake.requests)
+        self.assertEqual(
+            self.json('/api/news/gloss', {
+                'lemma': 'い', 'reading': 'い', 'pos': '名詞', 'cancel_key': 'tab-a', 'seq': 1,
+            }, status=499)['error']['reason'],
+            '查询已取消',
+        )
+        self.assertEqual(len(self.fake.requests), before)
+
+    def test_gloss_retries_once_on_transient_model_error_and_stops_when_cancelled(self):
+        self.use(script=[
+            ('status', 429, '{"error":{"code":10605}}'),
+            ('chunks', ['<meaning>重试成功</meaning>'], 0),
+        ])
+        self.svc.gloss_retry_backoff = 0.01
+        self.svc.gloss_retry_queue_backoff = 0.01
+        self.login()
+        self.assertEqual(
+            self.json('/api/news/gloss', {'lemma': '本', 'reading': 'ほん', 'pos': '名詞'}),
+            {'meaning': '重试成功'},
+        )
+        self.assertEqual(len(self.fake.requests), 2)
+
+        # Cancelled during retry backoff must not fire a second upstream call.
+        self.use(script=[('status', 429, '{"error":{"code":10605}}'), ('chunks', ['<meaning>不应调用</meaning>'], 0)])
+        self.svc.gloss_retry_queue_backoff = 5.0
+        self.login()
+        out = []
+
+        def call_slow_retry():
+            resp = self.request('/api/news/gloss', {
+                'lemma': '空', 'reading': 'そら', 'pos': '名詞', 'cancel_key': 'tab-r', 'seq': 1,
+            })
+            out.append(resp.status)
+
+        t = threading.Thread(target=call_slow_retry)
+        t.start()
+        self.assertTrue(self.fake.wait_requests(1, timeout=2))
+        import time
+        time.sleep(0.05)
+        self.assertEqual(self.json('/api/news/cancel', {'cancel_key': 'tab-r', 'seq': 1}), {})
+        t.join(2)
+        self.assertEqual(out, [499])
+        self.assertEqual(len(self.fake.requests), 1)
+
+    def test_gloss_deduplicates_concurrent_identical_lookups_and_isolates_waiter_cancel(self):
+        self.use(script=[('chunks', ['<meaning>共有</meaning>'], 0.3)])
+        self.login()
+        res_a, res_b = [], []
+
+        def call(ckey, seq, bucket):
+            resp = self.request('/api/news/gloss', {
+                'lemma': '山', 'reading': 'やま', 'pos': '名詞', 'cancel_key': ckey, 'seq': seq,
+            })
+            bucket.append((resp.status, json.loads(resp.read())))
+
+        ta = threading.Thread(target=call, args=('tab-a', 1, res_a))
+        tb = threading.Thread(target=call, args=('tab-b', 1, res_b))
+        ta.start()
+        self.assertTrue(self.fake.wait_requests(1, timeout=2))
+        tb.start()
+        import time
+        time.sleep(0.05)
+        self.assertEqual(self.json('/api/news/cancel', {'cancel_key': 'tab-a', 'seq': 1}), {})
+        ta.join(2)
+        tb.join(2)
+        self.assertEqual(res_a[0][0], 499)
+        self.assertEqual(res_b[0], (200, {'meaning': '共有'}))
+        self.assertEqual(len(self.fake.requests), 1)
+
+    def test_vocab_rank_rejects_stale_seq_without_calling_hub(self):
+        self.use(script=[('chunks', ['<meaning>新词</meaning>'], 0)])
+        self.login()
+        self.assertEqual(
+            self.json('/api/news/gloss', {
+                'lemma': 'あいう', 'reading': 'あいう', 'pos': '名詞', 'cancel_key': 'tab-v', 'seq': 2,
+            }),
+            {'meaning': '新词'},
+        )
+        before = len(self.fake.requests)
+        self.json('/api/news/vocab/rank', {
+            'sentence': 'あいう。',
+            'surface': 'あ',
+            'pos': '名詞',
+            'cancel_key': 'tab-v',
+            'seq': 1,
+            'candidates': [
+                {'id': 'c1', 'level': 'N2', 'word': 'あ', 'reading': 'あ', 'pos': '名', 'brief': '1'},
+                {'id': 'c2', 'level': 'N1', 'word': 'あ', 'reading': 'あ', 'pos': '名', 'brief': '2'},
+            ],
+        }, status=499)
+        self.assertEqual(len(self.fake.requests), before)
+
 
 class TokenizeTests(NewsHTTPBase):
     def test_tokenize_returns_sentences_per_paragraph(self):

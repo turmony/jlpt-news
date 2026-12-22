@@ -239,7 +239,13 @@ def create_server(app, address):
                     return self.reply(200, svc.save_settings(data.get('provider'), data.get('model'), data.get('effort')))
                 if path == '/gloss' and post:
                     data = body()
-                    return self.reply(200, svc.gloss(data.get('lemma'), data.get('reading'), data.get('pos')))
+                    return self.reply(
+                        200,
+                        svc.gloss(
+                            data.get('lemma'), data.get('reading'), data.get('pos'),
+                            cancel_key=data.get('cancel_key'), seq=data.get('seq'),
+                        ),
+                    )
                 if path == '/vocab/lookup' and post:
                     return self.reply(200, svc.vocab_lookup(body()))
                 if path == '/vocab/rank' and post:
@@ -270,7 +276,11 @@ def create_server(app, address):
                     self.sse_headers(job.id)
                     return self.follow(job, seen)
                 if path == '/cancel' and post:
-                    svc.jobs.cancel(svc.job_name(body()))
+                    data = body()
+                    if 'cancel_key' in data and 'job' not in data:
+                        svc.cancel_lookup(data)
+                    else:
+                        svc.jobs.cancel(svc.job_name(data))
                     return self.reply(200, {})
                 if path == '/preanalyze/status' and post:
                     return self.reply(200, svc.preanalyze_status(body()))
@@ -280,6 +290,16 @@ def create_server(app, address):
                     return self.reply(200, svc.preanalyze_retry(body()))
                 if path == '/preanalyze/cancel' and post:
                     return self.reply(200, svc.preanalyze_cancel(body()))
+            except news.LookupCancelled:
+                return self.reply(499, {'error': {
+                    'stage': 'stream',
+                    'stage_label': '推送到网页',
+                    'location': '',
+                    'reason': '查询已取消',
+                    'retryable': True,
+                    'request_id': '',
+                    'time': '',
+                }})
             except NewsError as error:
                 svc.log_error(error, self.path)
                 return self.reply(news.http_status(error), {'error': error.to_dict()})

@@ -78,8 +78,10 @@ export function getJSON(path) {
 }
 
 // `signal` (optional) aborts the request; the caller should then ignore the resulting failure.
-export function postJSON(path, body, {signal} = {}) {
-  return request(path, {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal});
+export function postJSON(path, body, {signal, keepalive} = {}) {
+  const init = {method: 'POST', headers: {'Content-Type': 'application/json'}, body: JSON.stringify(body), signal};
+  if (keepalive) init.keepalive = true;
+  return request(path, init);
 }
 
 // Incremental Server-Sent-Events parser: push(text) with decoded chunks of any size.

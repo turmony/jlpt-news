@@ -12,6 +12,24 @@ import {clientInfo, errorLine, NewsFailure, postJSON} from './api.mjs';
 import {removeAnimated} from './chat-ui.mjs';
 
 export const LOOKUP_DELAY = 150;
+export const EXPAND_LOOKUP_DELAY = 400;
+
+function makeCancelKey() {
+  try {
+    if (typeof crypto?.randomUUID === 'function') return crypto.randomUUID();
+  } catch {}
+  return `wc-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`;
+}
+
+const CANCEL_KEY = makeCancelKey();
+let lookupSeq = 0;
+
+function cancelRemoteLookup(seq) {
+  if (!seq) return;
+  try {
+    postJSON('/api/news/cancel', {cancel_key: CANCEL_KEY, seq}, {keepalive: true}).catch(() => {});
+  } catch {}
+}
 
 const POS = {
   '名詞': '名词', '代名詞': '代词', '動詞': '动词', '形容詞': '形容词', '形状詞': '形容动词', '副詞': '副词',
@@ -170,9 +188,13 @@ export function closeWordCard({immediate = false} = {}) {
   const closing = current;
   current = null;
   clearTimeout(closing.timer);
+  const cancelSeq = closing.inflightSeq;
+  closing.inflightSeq = 0;
+  closing.pendingRank = false;
   closing.controller.abort();
   closing.vocabController.abort();
   closing.rankController.abort();
+  if (cancelSeq) cancelRemoteLookup(cancelSeq);
   clearMergeHighlight();
   removeAnimated(closing.root, {immediate});
 }
@@ -214,14 +236,25 @@ function failureInfo(error, path = '/api/news/gloss') {
   return clientInfo(`脚本出错：${error?.message || error}`, path);
 }
 
-function lookupGloss(state, meaning) {
+function lookupGloss(state, meaning, seq = ++lookupSeq) {
   state.controller.abort();
+  if (state.inflightSeq && state.inflightSeq !== seq) cancelRemoteLookup(state.inflightSeq);
+  state.seq = seq;
+  state.inflightSeq = seq;
+  state.glossPending = true;
+  state.glossDone = false;
   const controller = state.controller = new AbortController();
   meaning.replaceChildren(meaningSkeleton());
   place(state);
   const {token} = state;
   const reading = token.lr || token.r || '';
-  const body = {lemma: (token.l || token.s).slice(0, 50), reading: reading.slice(0, 100), pos: (token.p || '').slice(0, 50)};
+  const body = {
+    lemma: (token.l || token.s).slice(0, 50),
+    reading: reading.slice(0, 100),
+    pos: (token.p || '').slice(0, 50),
+    cancel_key: CANCEL_KEY,
+    seq,
+  };
   (async () => {
     let shown;
     try {
@@ -229,10 +262,20 @@ function lookupGloss(state, meaning) {
       shown = () => { meaning.replaceChildren(node('span', 'news-card-meaning-text', data.meaning)); };
     } catch (error) {
       shown = () => meaning.replaceChildren(errorLine(failureInfo(error, '/api/news/gloss'), () => lookupGloss(state, meaning)));
+    } finally {
+      if (!controller.signal.aborted && current === state && state.seq === seq) {
+        state.glossPending = false;
+        state.glossDone = true;
+        if (!state.rankPending && state.inflightSeq === seq) state.inflightSeq = 0;
+      }
     }
-    if (controller.signal.aborted || current !== state) return;
+    if (controller.signal.aborted || current !== state || state.seq !== seq) return;
     shown();
     place(state);
+    if (state.pendingRank) {
+      state.pendingRank = false;
+      rankCandidates(state, seq);
+    }
   })();
 }
 
@@ -447,17 +490,21 @@ function renderVocab(state) {
   place(state);
 }
 
-function rankCandidates(state) {
+function rankCandidates(state, seq = state.seq) {
   const v = state.vocab;
   if (!state.sentenceText || v.candidates.length < 2) return;
   state.rankController.abort();
   const controller = state.rankController = new AbortController();
+  state.rankPending = true;
+  state.inflightSeq = seq;
   v.ranking = true;
   renderVocab(state);
   const payload = {
     sentence: state.sentenceText.slice(0, 4000),
     surface: (state.token.s || state.token.l || '').slice(0, 50),
     pos: (state.token.p || '').slice(0, 50),
+    cancel_key: CANCEL_KEY,
+    seq,
     candidates: v.candidates.map(c => ({
       id: c.id,
       level: c.level || '',
@@ -470,7 +517,7 @@ function rankCandidates(state) {
   (async () => {
     try {
       const data = await postJSON('/api/news/vocab/rank', payload, {signal: controller.signal});
-      if (controller.signal.aborted || current !== state) return;
+      if (controller.signal.aborted || current !== state || state.seq !== seq) return;
       const byId = new Map(v.candidates.map(c => [c.id, c]));
       const ordered = [];
       for (const id of Array.isArray(data.order) ? data.order : []) {
@@ -485,7 +532,9 @@ function rankCandidates(state) {
     } catch {
       // Context ranking is an enhancement: if the model is unavailable or times out, keep rule order.
     } finally {
-      if (!controller.signal.aborted && current === state) {
+      if (!controller.signal.aborted && current === state && state.seq === seq) {
+        state.rankPending = false;
+        if (!state.glossPending && state.inflightSeq === seq) state.inflightSeq = 0;
         v.ranking = false;
         renderVocab(state);
       }
@@ -493,9 +542,11 @@ function rankCandidates(state) {
   })();
 }
 
-function lookupVocab(state, showLoading = false) {
+function lookupVocab(state, showLoading = false, seq = state.seq) {
   state.vocabController.abort();
   state.rankController.abort();
+  state.rankPending = false;
+  state.pendingRank = false;
   const controller = state.vocabController = new AbortController();
   state.vocab = {phase: showLoading ? 'loading' : 'hidden', candidates: [], bestId: null, ranking: false, error: null};
   renderVocab(state);
@@ -511,7 +562,7 @@ function lookupVocab(state, showLoading = false) {
   (async () => {
     try {
       const data = await postJSON('/api/news/vocab/lookup', body, {signal: controller.signal});
-      if (controller.signal.aborted || current !== state) return;
+      if (controller.signal.aborted || current !== state || state.seq !== seq) return;
       if (!data || data.configured === false) {
         state.vocab = {phase: 'hidden', candidates: [], bestId: null, ranking: false, error: null};
         renderVocab(state);
@@ -522,9 +573,13 @@ function lookupVocab(state, showLoading = false) {
         : [];
       state.vocab = {phase: 'ready', candidates: list, bestId: null, ranking: false, error: null};
       renderVocab(state);
-      if (list.length > 1) rankCandidates(state);
+      if (list.length > 1) {
+        // Defer context ranking until gloss settles so gloss and rank never compete for model slots.
+        if (state.glossDone) rankCandidates(state, seq);
+        else state.pendingRank = true;
+      }
     } catch (error) {
-      if (controller.signal.aborted || current !== state) return;
+      if (controller.signal.aborted || current !== state || state.seq !== seq) return;
       state.vocab = {phase: 'error', candidates: [], bestId: null, ranking: false, error: failureInfo(error, '/api/news/vocab/lookup')};
       renderVocab(state);
     }
@@ -613,19 +668,28 @@ function renderExpandBar(state) {
   expandBar.hidden = buttons.length === 0;
 }
 
-function scheduleLookups(state) {
+function scheduleLookups(state, delay = LOOKUP_DELAY) {
   clearTimeout(state.timer);
+  const cancelSeq = state.inflightSeq;
+  state.inflightSeq = 0;
+  state.glossPending = false;
+  state.glossDone = false;
+  state.rankPending = false;
+  state.pendingRank = false;
   state.controller.abort();
   state.vocabController.abort();
   state.rankController.abort();
+  if (cancelSeq) cancelRemoteLookup(cancelSeq);
+  const seq = ++lookupSeq;
+  state.seq = seq;
   state.meaning.replaceChildren(meaningSkeleton());
   state.vocab = {phase: 'hidden', candidates: [], bestId: null, ranking: false, error: null};
   renderVocab(state);
   state.timer = setTimeout(() => {
-    if (current !== state) return;
-    lookupGloss(state, state.meaning);
-    lookupVocab(state);
-  }, LOOKUP_DELAY);
+    if (current !== state || state.seq !== seq) return;
+    lookupGloss(state, state.meaning, seq);
+    lookupVocab(state, false, seq);
+  }, delay);
 }
 
 function applyRange(state, nextStart, nextEnd, recordHistory) {
@@ -637,7 +701,7 @@ function applyRange(state, nextStart, nextEnd, recordHistory) {
   renderHeader(state);
   renderExpandBar(state);
   paintMergeHighlight(state);
-  scheduleLookups(state);
+  scheduleLookups(state, EXPAND_LOOKUP_DELAY);
 }
 
 export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '', tokens = null) {
@@ -690,6 +754,12 @@ export function showWordCard(tokenEl, token, sentenceId, index, sentenceText = '
     vocabController: new AbortController(),
     rankController: new AbortController(),
     timer: 0,
+    seq: 0,
+    inflightSeq: 0,
+    glossPending: false,
+    glossDone: false,
+    rankPending: false,
+    pendingRank: false,
     scroll: [scrollX, scrollY],
     head,
     posEl,

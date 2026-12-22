@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {configure} from '../../news-client/api.mjs';
-import {closeWordCard, LOOKUP_DELAY, mountWordCard, showWordCard} from '../../news-client/wordcard.mjs';
+import {closeWordCard, EXPAND_LOOKUP_DELAY, LOOKUP_DELAY, mountWordCard, showWordCard} from '../../news-client/wordcard.mjs';
 
 // Minimal DOM harness for wordcard.mjs (runs in Node without jsdom/browser).
 class FakeNode {
@@ -122,7 +122,7 @@ test.afterEach(() => {
 });
 
 const jsonRes = (body, status = 200) => new Response(JSON.stringify(body), {status, headers: {'content-type': 'application/json'}});
-const flush = (ms = LOOKUP_DELAY + 40) => new Promise(r => setTimeout(r, ms));
+const flush = (ms = EXPAND_LOOKUP_DELAY + 40) => new Promise(r => setTimeout(r, ms));
 
 test('single unseen match: add to mistakes and undo in place', async () => {
   const calls = [];
@@ -357,7 +357,8 @@ test('word card merge preserves inflected compound lemma and reading', async () 
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '引き受け');
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：引き受ける（ひきうける）');
-  assert.deepEqual(glossCalls.at(-1), {lemma: '引き受ける', reading: 'ひきうける', pos: '動詞'});
+  const {lemma, reading, pos} = glossCalls.at(-1);
+  assert.deepEqual({lemma, reading, pos}, {lemma: '引き受ける', reading: 'ひきうける', pos: '動詞'});
 });
 
 test('single inflected word and te/ta/passive/negated expansions always show dictionary base form and reading', async () => {
@@ -376,6 +377,8 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
     throw new Error('unexpected ' + url);
   };
 
+  const glossBase = call => ({lemma: call.lemma, reading: call.reading, pos: call.pos});
+
   // 1) Single inflected verb token (買っ from 買って): shows 原形：買う（かう） and queries gloss with lemma reading.
   const teTokens = [
     {s: '買っ', r: 'かっ', l: '買う', lr: 'かう', p: '動詞', a: '0', t: true},
@@ -384,7 +387,7 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
   showWordCard(tokenEl, teTokens[0], 1, 0, '買って', teTokens);
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：買う（かう）');
-  assert.deepEqual(glossCalls.at(-1), {lemma: '買う', reading: 'かう', pos: '動詞'});
+  assert.deepEqual(glossBase(glossCalls.at(-1)), {lemma: '買う', reading: 'かう', pos: '動詞'});
 
   // 2) Expanding right across て (買って): keeps 原形：買う（かう）, accent [0], and queries 買う instead of 買って.
   layer.find(n => n.getAttribute('data-dir') === 'right').click();
@@ -392,7 +395,7 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '買って');
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：買う（かう）');
   assert.equal(layer.find(n => n.className === 'news-card-accent').textContent, '[0]');
-  assert.deepEqual(glossCalls.at(-1), {lemma: '買う', reading: 'かう', pos: '動詞'});
+  assert.deepEqual(glossBase(glossCalls.at(-1)), {lemma: '買う', reading: 'かう', pos: '動詞'});
   assert.equal(vocabCalls.at(-1).lemma, '買う');
 
   // 3) Expanding across た on kana-written verb (とまっ + た -> とまった): keeps 原形：止まる（とまる） and ob: とまる.
@@ -420,7 +423,7 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '疲れ切った');
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：疲れ切る（つかれきる）');
-  assert.deepEqual(glossCalls.at(-1), {lemma: '疲れ切る', reading: 'つかれきる', pos: '動詞'});
+  assert.deepEqual(glossBase(glossCalls.at(-1)), {lemma: '疲れ切る', reading: 'つかれきる', pos: '動詞'});
 
   // 5) Negated i-adjective + ta-form (面白く + なかっ + た -> 面白くなかった): gives 原形：面白い（おもしろい）.
   const negAdj = [
@@ -434,7 +437,7 @@ test('single inflected word and te/ta/passive/negated expansions always show dic
   await flush();
   assert.equal(layer.find(n => n.className === 'news-card-word').textContent, '面白くなかった');
   assert.equal(layer.find(n => n.className === 'news-card-lemma').textContent, '原形：面白い（おもしろい）');
-  assert.deepEqual(glossCalls.at(-1), {lemma: '面白い', reading: 'おもしろい', pos: '形容詞'});
+  assert.deepEqual(glossBase(glossCalls.at(-1)), {lemma: '面白い', reading: 'おもしろい', pos: '形容詞'});
 });
 
 test('inflected single vocab match explicitly shows matched dictionary word in button, done bar, and ignored state', async () => {
@@ -524,6 +527,7 @@ test('word card renders shimmer skeleton while loading, sets directional placeme
   globalThis.fetch = async url => {
     if (url.endsWith('/api/news/gloss')) return new Promise(r => { resolveGloss = r; });
     if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: false, candidates: []});
+    if (url.endsWith('/api/news/cancel')) return jsonRes({});
     throw new Error('unexpected ' + url);
   };
 
@@ -542,4 +546,127 @@ test('word card renders shimmer skeleton while loading, sets directional placeme
 
   closeWordCard();
   assert.equal(highlighted.has('jlpt-card-merge'), false, 'highlight cleared on close');
+});
+
+test('multi-step human-speed expand (a -> +b -> +c) cancels a, skips ab, and defers vocab/rank until gloss settles', async () => {
+  const glossCalls = [];
+  const vocabCalls = [];
+  const cancelCalls = [];
+  const rankCalls = [];
+  let resolveGlossA;
+  let resolveGlossABC;
+  let glossABCPending = false;
+
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/api/news/cancel')) {
+      cancelCalls.push(body);
+      return jsonRes({});
+    }
+    if (url.endsWith('/api/news/gloss')) {
+      glossCalls.push(body);
+      if (body.lemma === 'あ') return new Promise(r => { resolveGlossA = r; });
+      if (body.lemma === 'あいう') {
+        glossABCPending = true;
+        return new Promise(r => { resolveGlossABC = r; });
+      }
+      return jsonRes({meaning: `${body.lemma}的释义`});
+    }
+    if (url.endsWith('/api/news/vocab/lookup')) {
+      vocabCalls.push(body);
+      if (body.lemma === 'あいう') {
+        return jsonRes({
+          configured: true,
+          candidates: [
+            {id: 'c1', level: 'N2', word: 'あいう', reading: 'あいう', pos: '名', brief: '义1',
+              state: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 0}},
+            {id: 'c2', level: 'N1', word: 'あいう', reading: 'あいう', pos: '名', brief: '义2',
+              state: {status: 0, lapse_count: 0, streak: 0, last_reviewed_at: null, last_scored_at: null, updated_at: 0}},
+          ],
+        });
+      }
+      return jsonRes({configured: true, candidates: []});
+    }
+    if (url.endsWith('/api/news/vocab/rank')) {
+      assert.equal(glossABCPending, false, 'vocab/rank must wait until gloss finishes');
+      rankCalls.push(body);
+      return jsonRes({best_id: 'c2', order: ['c2', 'c1']});
+    }
+    throw new Error('unexpected ' + url);
+  };
+
+  const tokens = [
+    {s: 'あ', r: 'あ', l: 'あ', p: '名詞', t: true},
+    {s: 'い', r: 'い', l: 'い', p: '名詞', t: true},
+    {s: 'う', r: 'う', l: 'う', p: '名詞', t: true},
+  ];
+  showWordCard(tokenEl, tokens[0], 1, 0, 'あいう', tokens);
+  // Wait past LOOKUP_DELAY (150ms) so `a` is actually sent and in-flight.
+  await flush(LOOKUP_DELAY + 60);
+  assert.equal(glossCalls.length, 1);
+  assert.equal(glossCalls[0].lemma, 'あ');
+  assert.ok(glossCalls[0].cancel_key);
+  const seqA = glossCalls[0].seq;
+
+  // Tap +b at human pace (within EXPAND_LOOKUP_DELAY=400ms): cancels `a` immediately.
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+  assert.equal(cancelCalls.length, 1);
+  assert.equal(cancelCalls[0].cancel_key, glossCalls[0].cancel_key);
+  assert.equal(cancelCalls[0].seq, seqA);
+
+  // Tap +c 200ms later (still inside EXPAND_LOOKUP_DELAY): skips `ab` entirely!
+  await flush(200);
+  assert.deepEqual(glossCalls.map(c => c.lemma), ['あ']);
+  layer.find(n => n.getAttribute('data-dir') === 'right').click();
+
+  await flush(EXPAND_LOOKUP_DELAY + 50);
+  assert.deepEqual(glossCalls.map(c => c.lemma), ['あ', 'あいう']);
+  assert.deepEqual(vocabCalls.map(c => c.lemma), ['あ', 'あいう']);
+  assert.ok(glossCalls[1].seq > seqA, 'expanded lookup gets a strictly newer seq');
+  // Candidates are visible immediately while gloss(あいう) is still pending, and rank has NOT fired yet.
+  assert.equal(layer.findAll(n => n.tagName === 'LI' && n.className.includes('news-vocab-item')).length, 2);
+  assert.equal(rankCalls.length, 0);
+
+  // Resolving gloss(あいう) triggers deferred vocab/rank with the same cancel_key & seq.
+  glossABCPending = false;
+  resolveGlossABC(jsonRes({meaning: '三字词'}));
+  await flush(30);
+  assert.equal(layer.find(n => n.className === 'news-card-meaning-text').textContent, '三字词');
+  assert.equal(rankCalls.length, 1);
+  assert.equal(rankCalls[0].cancel_key, glossCalls[1].cancel_key);
+  assert.equal(rankCalls[0].seq, glossCalls[1].seq);
+  assert.equal(layer.findAll(n => n.tagName === 'LI' && n.className.includes('news-vocab-item'))[0].find(n => n.className === 'news-vocab-best').textContent, '最贴合本句');
+
+  // Closing after everything settled sends no extra /cancel call.
+  closeWordCard();
+  assert.equal(cancelCalls.length, 1);
+
+  // Resolve stale promise cleanly.
+  resolveGlossA?.(jsonRes({meaning: '过期'}));
+});
+
+test('closing word card while gloss is pending sends /api/news/cancel', async () => {
+  const cancelCalls = [];
+  let seqSent = 0;
+  let resolveGloss;
+  globalThis.fetch = async (url, init) => {
+    const body = JSON.parse(init.body);
+    if (url.endsWith('/api/news/gloss')) {
+      seqSent = body.seq;
+      return new Promise(r => { resolveGloss = r; });
+    }
+    if (url.endsWith('/api/news/vocab/lookup')) return jsonRes({configured: false, candidates: []});
+    if (url.endsWith('/api/news/cancel')) {
+      cancelCalls.push(body);
+      return jsonRes({});
+    }
+    throw new Error('unexpected ' + url);
+  };
+  showWordCard(tokenEl, {s: '散歩', r: 'さんぽ', l: '散歩', p: '名詞'}, 5, 2, '散歩する。');
+  await flush(LOOKUP_DELAY + 50);
+  assert.ok(seqSent > 0);
+  closeWordCard();
+  assert.equal(cancelCalls.length, 1);
+  assert.equal(cancelCalls[0].seq, seqSent);
+  resolveGloss(jsonRes({meaning: '散步'}));
 });

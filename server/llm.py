@@ -8,6 +8,7 @@ Errors are raised as NewsError with the stage that failed:
 import http.client
 import json
 import math
+import socket
 import threading
 import time
 from urllib.parse import urlsplit
@@ -163,6 +164,63 @@ def _format_models(data, on_efforts=None, allowed_models=None, blocked_models=No
 class _Deadline(Exception):
     def __init__(self, which):
         self.which = which
+
+
+class StreamCancelled(BaseException):
+    """Raised by Hub.stream when its cancel token is triggered."""
+
+
+class CancelToken:
+    """Thread-safe cancellation handle that aborts an in-flight Hub.stream without polling."""
+
+    def __init__(self):
+        self._lock = threading.Lock()
+        self._cancelled = False
+        self._event = threading.Event()
+        self._sockets = set()
+
+    @property
+    def cancelled(self):
+        return self._event.is_set()
+
+    def is_set(self):
+        return self._event.is_set()
+
+    def wait(self, timeout):
+        """Sleep up to `timeout` seconds; returns True immediately if cancelled."""
+        return self._event.wait(timeout)
+
+    def cancel(self):
+        with self._lock:
+            if self._cancelled:
+                return
+            self._cancelled = True
+            self._event.set()
+            socks = list(self._sockets)
+            self._sockets.clear()
+        for sock in socks:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+
+    def bind(self, sock):
+        with self._lock:
+            if self._cancelled:
+                cancelled = True
+            else:
+                self._sockets.add(sock)
+                cancelled = False
+        if cancelled:
+            try:
+                sock.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            raise StreamCancelled()
+
+    def unbind(self, sock):
+        with self._lock:
+            self._sockets.discard(sock)
 
 
 class Hub:
@@ -384,12 +442,14 @@ class Hub:
     def complete(self, model, messages, effort=None):
         return ''.join(chunk for chunk in self.stream(model, messages, effort) if chunk)
 
-    def stream(self, model, messages, effort=None, on_usage=None):
+    def stream(self, model, messages, effort=None, on_usage=None, cancel=None):
         """Yield the text deltas of a chat completion. Closing the generator drops the upstream
         connection. While the model only thinks (reasoning deltas) an empty string '' is yielded as
         a heartbeat, never the reasoning itself: consumers skip '' for content but may use it to
         ping their own client. Deadlines: first output (text or reasoning) within first_timeout,
         whole answer within total_timeout. SSE comment lines (`: ping`) are not output."""
+        if cancel is not None and cancel.cancelled:
+            raise StreamCancelled()
         body = {'model': model, 'messages': messages, 'stream': True}
         upstream_effort = self._resolve_upstream_effort(model, effort)
         if upstream_effort:
@@ -403,6 +463,9 @@ class Hub:
         which = 'first'
         last_usage = None
         try:
+            if cancel is not None:
+                cancel.bind(sock)
+
             def arm():
                 """Socket timeout = time left until the applicable deadline."""
                 now = self._clock()
@@ -426,20 +489,30 @@ class Hub:
                     which = arm()
                     resp = conn.getresponse()
                 except TimeoutError:
+                    if cancel is not None and cancel.cancelled:
+                        raise StreamCancelled()
                     raise _Deadline(which)
                 except (OSError, http.client.HTTPException):
+                    if cancel is not None and cancel.cancelled:
+                        raise StreamCancelled()
                     raise NewsError('gateway', self._unreachable_msg())
+                if cancel is not None and cancel.cancelled:
+                    raise StreamCancelled()
                 if resp.status != 200:
                     try:
                         err = resp.read(4096)
                     except (OSError, http.client.HTTPException):
                         err = b''
+                    if cancel is not None and cancel.cancelled:
+                        raise StreamCancelled()
                     self._raise_http(resp.status, err)
                 done = False
                 buf = b''
                 stray = []  # non-SSE lines: a JSON/plain body answered with 200
                 eof = False
                 while not done:
+                    if cancel is not None and cancel.cancelled:
+                        raise StreamCancelled()
                     nl = buf.find(b'\n')
                     if nl < 0:
                         if eof or len(buf) > (1 << 20):
@@ -456,9 +529,15 @@ class Hub:
                             try:
                                 piece = resp.read1(65536)
                             except TimeoutError:
+                                if cancel is not None and cancel.cancelled:
+                                    raise StreamCancelled()
                                 raise _Deadline(which)
                             except (OSError, http.client.HTTPException):
+                                if cancel is not None and cancel.cancelled:
+                                    raise StreamCancelled()
                                 piece = b''
+                            if cancel is not None and cancel.cancelled:
+                                raise StreamCancelled()
                             if not piece:
                                 eof = True
                             buf += piece
@@ -495,6 +574,8 @@ class Hub:
                     elif reasoning:
                         got_output = True
                         yield ''
+                if cancel is not None and cancel.cancelled:
+                    raise StreamCancelled()
                 if not got_text:
                     if stray:
                         self._raise_stray(''.join(stray))
@@ -502,6 +583,8 @@ class Hub:
                 if not done:
                     raise NewsError('stream', self._cut_msg())
             except _Deadline as d:
+                if cancel is not None and cancel.cancelled:
+                    raise StreamCancelled()
                 raise NewsError('model', self._first_msg() if d.which == 'first' else self._total_msg())
         finally:
             if last_usage is not None:
@@ -510,6 +593,8 @@ class Hub:
                     self.invalidate_credits()
                 if on_usage is not None:
                     on_usage({'credit': credit, 'usage': last_usage})
+            if cancel is not None:
+                cancel.unbind(sock)
             if resp is not None:
                 resp.close()
             conn.close()

@@ -2,7 +2,7 @@ import json
 import threading
 import unittest
 
-from server.llm import Hub
+from server.llm import CancelToken, Hub, StreamCancelled
 from server.news_errors import NewsError
 from tests.server.fake_hub import FakeHub
 
@@ -482,6 +482,41 @@ class ModelsTests(HubTestCase):
         bal[0] = 819.0
         self.assertEqual(hub.credits(force=True)['available'], 819.0)
         self.assertEqual(fake.credits_requests, 3)
+
+
+class CancelTokenTests(HubTestCase):
+    def test_pre_cancelled_token_never_contacts_hub(self):
+        fake, hub = self.hub([('chunks', ['ok'], 0)])
+        token = CancelToken()
+        token.cancel()
+        with self.assertRaises(StreamCancelled):
+            list(hub.stream('m', MSG, None, cancel=token))
+        self.assertEqual(fake.requests, [])
+
+    def test_cancel_aborts_silent_stream_immediately_and_disconnects_upstream(self):
+        import time
+        fake, hub = self.hub([('silent', 5)], first_timeout=5, total_timeout=10)
+        token = CancelToken()
+        outcome = []
+
+        def run():
+            try:
+                list(hub.stream('m', MSG, None, cancel=token))
+                outcome.append('done')
+            except StreamCancelled:
+                outcome.append('cancelled')
+            except BaseException as exc:
+                outcome.append(exc)
+
+        t0 = time.monotonic()
+        worker = threading.Thread(target=run)
+        worker.start()
+        self.assertTrue(fake.wait_requests(1, timeout=2))
+        token.cancel()
+        worker.join(2)
+        self.assertLess(time.monotonic() - t0, 1.5)
+        self.assertEqual(outcome, ['cancelled'])
+        self.assertTrue(fake.wait_disconnect(timeout=2))
 
 
 class FakeHubTests(unittest.TestCase):

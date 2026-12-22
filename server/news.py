@@ -13,7 +13,7 @@ import sys
 import threading
 import time
 
-from .llm import Hub, R_TIER_BLOCKED, R_UNAVAILABLE
+from .llm import CancelToken, Hub, R_QUEUE, R_TIER_BLOCKED, R_UNAVAILABLE, StreamCancelled
 from .news_errors import NewsError
 from .news_grammar import GrammarBridge
 from .news_jobs import ClientGone, JobBoard
@@ -37,6 +37,10 @@ from .news_xml import AnalysisParser, parse_gloss, parse_vocab_rank
 MODEL_SLOTS = 3
 CLEANUP_INTERVAL = 3600
 PING_GAP = 0.5
+GLOSS_RETRY_QUEUE_BACKOFF = 1.5
+GLOSS_RETRY_BACKOFF = 0.6
+CANCEL_KEY_TTL = 600.0
+CANCEL_KEY_PRUNE_THRESHOLD = 64
 MAX_QUESTION = 500
 MAX_HISTORY_TEXT = 4000
 MAX_ANALYSIS = 20000
@@ -215,6 +219,20 @@ def _provider_entry(cfg):
     return isinstance(cfg, dict) and isinstance(cfg.get('base_url'), str) and cfg.get('base_url').strip()
 
 
+class LookupCancelled(Exception):
+    """A gloss or vocab_rank request was superseded or explicitly cancelled by the client."""
+
+
+def _is_retryable_gloss_error(error):
+    if not isinstance(error, NewsError) or not error.retryable:
+        return False
+    if error.stage != 'model':
+        return False
+    if '秒内没有输出' in error.reason or error.reason.startswith('回答超过 '):
+        return False
+    return True
+
+
 class _InflightAnalysis:
     """Tracks an in-flight sentence analysis so concurrent requests for the same cache key deduplicate."""
 
@@ -223,6 +241,19 @@ class _InflightAnalysis:
         self.done = False
         self.analysis_text = None
         self.error = None
+
+
+class _InflightGloss:
+    """Tracks an in-flight gloss lookup so identical concurrent requests share one model call."""
+
+    def __init__(self):
+        self.cond = threading.Condition()
+        self.done = False
+        self.aborted = False
+        self.meaning = None
+        self.error = None
+        self.token = CancelToken()
+        self.waiters = []
 
 
 class NewsService:
@@ -276,6 +307,12 @@ class NewsService:
         self._interactive_waiting = 0
         self._inflight_lock = threading.Lock()
         self._inflight_analyses = {}
+        self._inflight_glosses = {}
+        self._lookup_lock = threading.Lock()
+        self._lookup_states = {}
+        self._lookup_handle_seq = 0
+        self.gloss_retry_backoff = GLOSS_RETRY_BACKOFF
+        self.gloss_retry_queue_backoff = GLOSS_RETRY_QUEUE_BACKOFF
         self.preanalyze = PreanalyzeManager(self)
 
     # -- logging & streaming -------------------------------------------------
@@ -485,17 +522,27 @@ class NewsService:
         return hashlib.sha256(payload.encode('utf-8')).hexdigest()
 
     @contextlib.contextmanager
-    def _slot(self, emit=None, interactive=True, stop_check=None):
+    def _slot(self, emit=None, interactive=True, stop_check=None, on_cancel=None):
         """At most MODEL_SLOTS model requests at once; queued streams are told so and pinged.
         Interactive requests have priority over background pre-analysis when waiting for a slot."""
         if interactive:
+            if stop_check and stop_check():
+                if on_cancel:
+                    on_cancel()
+                raise ClientGone()
             if not self.slots.acquire(blocking=False):
                 if emit:
                     self._progress(emit, 'model', '排队中…')
                 with self._interactive_lock:
                     self._interactive_waiting += 1
                 try:
-                    while not self.slots.acquire(timeout=1):
+                    while True:
+                        if stop_check and stop_check():
+                            if on_cancel:
+                                on_cancel()
+                            raise ClientGone()
+                        if self.slots.acquire(timeout=0.1 if stop_check else 1):
+                            break
                         if emit:
                             emit(None)
                 finally:
@@ -523,15 +570,21 @@ class NewsService:
         if error.stage == 'model' and not error.retryable and error.reason == R_TIER_BLOCKED:
             self.store.blocked_model_put(provider, model, error.reason)
 
-    def _stream(self, hub, model, messages, effort, on_text, emit=None, on_usage=None, provider=None):
+    def _stream(self, hub, model, messages, effort, on_text, emit=None, on_usage=None, provider=None, cancel=None):
         """Feed model text to on_text(chunk) -> bool (whether it emitted). Pings a quiet stream so
         a closed client is noticed, including while the model only thinks (the hub's '' heartbeats,
         which never reach on_text); closing the generator drops the upstream request."""
-        gen = hub.stream(model, messages, effort, on_usage=on_usage) if on_usage is not None \
-            else hub.stream(model, messages, effort)
+        if cancel is not None:
+            gen = hub.stream(model, messages, effort, on_usage=on_usage, cancel=cancel)
+        elif on_usage is not None:
+            gen = hub.stream(model, messages, effort, on_usage=on_usage)
+        else:
+            gen = hub.stream(model, messages, effort)
         last = time.monotonic()
         try:
             for chunk in gen:
+                if cancel is not None and cancel.cancelled:
+                    raise StreamCancelled()
                 now = time.monotonic()
                 if chunk and on_text(chunk):
                     last = now
@@ -544,29 +597,244 @@ class NewsService:
         finally:
             gen.close()
 
+    # -- lookup cancellation & gloss dedupe -----------------------------------
+    @staticmethod
+    def _parse_cancel_args(cancel_key, seq):
+        if cancel_key is None or cancel_key == '':
+            return None, None
+        if not isinstance(cancel_key, str):
+            raise client_error('取消标识无效')
+        key = cancel_key.strip()
+        if not 1 <= len(key) <= 100:
+            raise client_error('取消标识无效')
+        if seq is None:
+            return key, None
+        if type(seq) is not int or seq < 0:
+            raise client_error('请求序号无效')
+        return key, seq
+
+    def _prune_lookup_states_locked(self, now):
+        if len(self._lookup_states) < CANCEL_KEY_PRUNE_THRESHOLD:
+            return
+        stale = [k for k, st in self._lookup_states.items()
+                 if not st['active'] and now - st['ts'] > CANCEL_KEY_TTL]
+        for k in stale:
+            del self._lookup_states[k]
+
+    def _register_lookup(self, cancel_key, seq, cancel_fn, supersede_older=True):
+        """Register an active lookup handle. Returns False if already superseded/cancelled,
+        None when no cancel_key is supplied, or a handle_id to unregister in finally."""
+        if not cancel_key:
+            return None
+        to_cancel = []
+        with self._lookup_lock:
+            now = time.monotonic()
+            self._prune_lookup_states_locked(now)
+            st = self._lookup_states.get(cancel_key)
+            if st is None:
+                st = {'latest_seq': -1, 'cancelled_up_to': -1, 'active': {}, 'ts': now}
+                self._lookup_states[cancel_key] = st
+            st['ts'] = now
+            if seq is not None:
+                if seq <= st['cancelled_up_to'] or seq < st['latest_seq']:
+                    return False
+                if seq > st['latest_seq']:
+                    st['latest_seq'] = seq
+                    if supersede_older:
+                        for hid, (old_seq, old_fn) in list(st['active'].items()):
+                            if old_seq is not None and old_seq < seq:
+                                del st['active'][hid]
+                                to_cancel.append(old_fn)
+            self._lookup_handle_seq += 1
+            handle_id = self._lookup_handle_seq
+            st['active'][handle_id] = (seq, cancel_fn)
+        for fn in to_cancel:
+            fn()
+        return handle_id
+
+    def _unregister_lookup(self, cancel_key, handle_id):
+        if not cancel_key or not handle_id:
+            return
+        with self._lookup_lock:
+            st = self._lookup_states.get(cancel_key)
+            if st is not None:
+                st['active'].pop(handle_id, None)
+                st['ts'] = time.monotonic()
+
+    def cancel_lookup(self, data):
+        """Cancel in-flight gloss / vocab_rank calls for a client cancel_key up to `seq`."""
+        cancel_key, seq = self._parse_cancel_args(data.get('cancel_key'), data.get('seq'))
+        if not cancel_key:
+            raise client_error('取消标识无效')
+        to_cancel = []
+        with self._lookup_lock:
+            now = time.monotonic()
+            self._prune_lookup_states_locked(now)
+            st = self._lookup_states.get(cancel_key)
+            if st is None:
+                st = {'latest_seq': -1, 'cancelled_up_to': -1, 'active': {}, 'ts': now}
+                self._lookup_states[cancel_key] = st
+            st['ts'] = now
+            if seq is not None:
+                st['cancelled_up_to'] = max(st['cancelled_up_to'], seq)
+                for hid, (old_seq, old_fn) in list(st['active'].items()):
+                    if old_seq is None or old_seq <= seq:
+                        del st['active'][hid]
+                        to_cancel.append(old_fn)
+            else:
+                for _hid, (_old_seq, old_fn) in st['active'].items():
+                    to_cancel.append(old_fn)
+                st['active'].clear()
+        for fn in to_cancel:
+            fn()
+
+    def _claim_or_get_inflight_gloss(self, key, waiter_ev):
+        with self._inflight_lock:
+            existing = self._inflight_glosses.get(key)
+            if existing is not None and not existing.aborted and not existing.done:
+                existing.waiters.append(waiter_ev)
+                return existing, False
+            entry = _InflightGloss()
+            entry.waiters.append(waiter_ev)
+            self._inflight_glosses[key] = entry
+            return entry, True
+
+    def _cancel_inflight_waiter(self, key, entry, waiter_ev):
+        waiter_ev.set()
+        should_cancel = False
+        with self._inflight_lock:
+            if not entry.done and not entry.aborted and entry.waiters and all(ev.is_set() for ev in entry.waiters):
+                entry.aborted = True
+                if self._inflight_glosses.get(key) is entry:
+                    del self._inflight_glosses[key]
+                should_cancel = True
+        with entry.cond:
+            entry.cond.notify_all()
+        if should_cancel:
+            entry.token.cancel()
+
+    def _finish_inflight_gloss(self, key, entry, meaning=None, error=None):
+        with self._inflight_lock:
+            if self._inflight_glosses.get(key) is entry:
+                del self._inflight_glosses[key]
+        with entry.cond:
+            entry.meaning = meaning
+            entry.error = error
+            entry.done = True
+            entry.cond.notify_all()
+
+    @staticmethod
+    def _wait_inflight_gloss(entry, waiter_ev):
+        with entry.cond:
+            while not entry.done and not waiter_ev.is_set():
+                entry.cond.wait(0.1)
+            if waiter_ev.is_set():
+                return None, LookupCancelled()
+            return entry.meaning, entry.error
+
     # -- gloss -----------------------------------------------------------------
-    def gloss(self, lemma, reading, pos):
+    def gloss(self, lemma, reading, pos, cancel_key=None, seq=None):
         for value, limit in ((lemma, 50), (reading, 100), (pos, 50)):
             if not isinstance(value, str) or len(value) > limit:
                 raise client_error('查词参数无效')
         if not lemma.strip():
             raise client_error('查词参数无效')
-        with _located('查词：%s' % lemma):
-            provider, hub, model, effort = self._model()
-            cache_key = self._glossary_key(provider, model)
-            cached = self.store.glossary_get(cache_key, lemma, pos)
-            if cached is not None:
-                return {'meaning': cached}
-            parts = []
+        ckey, cseq = self._parse_cancel_args(cancel_key, seq)
+        waiter_ev = threading.Event()
+        cancel_ref = [None]
 
-            def on_text(chunk):
-                parts.append(chunk)
-                return False
-            with self._slot():
-                self._stream(hub, model, gloss_messages(lemma, reading, pos), effort, on_text, provider=provider)
-            meaning = parse_gloss(''.join(parts))
-            self.store.glossary_put(cache_key, lemma, pos, meaning)
-            return {'meaning': meaning}
+        def cancel_me():
+            waiter_ev.set()
+            cb = cancel_ref[0]
+            if cb is not None:
+                cb()
+
+        handle_id = self._register_lookup(ckey, cseq, cancel_me, supersede_older=True)
+        if handle_id is False:
+            raise LookupCancelled()
+        try:
+            with _located('查词：%s' % lemma):
+                provider, hub, model, effort = self._model()
+                cache_key = self._glossary_key(provider, model)
+                cached = self.store.glossary_get(cache_key, lemma, pos)
+                if cached is not None:
+                    return {'meaning': cached}
+
+                inflight_key = (cache_key, lemma, pos)
+                entry, owned = self._claim_or_get_inflight_gloss(inflight_key, waiter_ev)
+                cancel_ref[0] = lambda: self._cancel_inflight_waiter(inflight_key, entry, waiter_ev)
+                if waiter_ev.is_set():
+                    cancel_ref[0]()
+
+                if not owned:
+                    if waiter_ev.is_set():
+                        raise LookupCancelled()
+                    shared_meaning, shared_err = self._wait_inflight_gloss(entry, waiter_ev)
+                    if shared_meaning is not None:
+                        return {'meaning': shared_meaning}
+                    cached = self.store.glossary_get(cache_key, lemma, pos)
+                    if cached is not None:
+                        return {'meaning': cached}
+                    if isinstance(shared_err, LookupCancelled):
+                        raise shared_err
+                    if shared_err is not None:
+                        raise shared_err
+                    raise LookupCancelled()
+
+                meaning = None
+                err = None
+                try:
+                    max_attempts = 2
+                    for attempt in range(max_attempts):
+                        if entry.token.cancelled:
+                            raise StreamCancelled()
+                        parts = []
+
+                        def on_text(chunk):
+                            parts.append(chunk)
+                            return False
+
+                        try:
+                            with self._slot(
+                                interactive=True,
+                                stop_check=entry.token.is_set,
+                                on_cancel=entry.token.cancel,
+                            ):
+                                self._stream(
+                                    hub, model, gloss_messages(lemma, reading, pos), effort,
+                                    on_text, provider=provider, cancel=entry.token,
+                                )
+                            meaning = parse_gloss(''.join(parts))
+                            self.store.glossary_put(cache_key, lemma, pos, meaning)
+                            err = None
+                            break
+                        except (ClientGone, StreamCancelled):
+                            raise
+                        except NewsError as exc:
+                            err = exc
+                            if attempt + 1 >= max_attempts or not _is_retryable_gloss_error(exc):
+                                raise
+                            delay = (
+                                self.gloss_retry_queue_backoff
+                                if exc.reason == R_QUEUE
+                                else self.gloss_retry_backoff
+                            )
+                            if entry.token.wait(delay):
+                                raise StreamCancelled()
+                except (ClientGone, StreamCancelled):
+                    err = LookupCancelled()
+                    raise LookupCancelled()
+                except BaseException as exc:
+                    err = exc
+                    raise
+                finally:
+                    self._finish_inflight_gloss(inflight_key, entry, meaning=meaning, error=err)
+
+                if waiter_ev.is_set():
+                    raise LookupCancelled()
+                return {'meaning': meaning}
+        finally:
+            self._unregister_lookup(ckey, handle_id)
 
     # -- vocab bridge (jlpt-vocab-pwa) -----------------------------------------
     def vocab_lookup(self, data):
@@ -621,24 +889,35 @@ class NewsService:
                     raise client_error('候选词条内容无效')
                 entry[key] = val
             cleaned.append(entry)
-        with _located('语境排序：%s' % surface.strip()):
-            provider, hub, model, effort = self._model()
-            parts = []
+        ckey, cseq = self._parse_cancel_args(data.get('cancel_key'), data.get('seq'))
+        token = CancelToken()
+        handle_id = self._register_lookup(ckey, cseq, token.cancel, supersede_older=False)
+        if handle_id is False:
+            raise LookupCancelled()
+        try:
+            with _located('语境排序：%s' % surface.strip()):
+                provider, hub, model, effort = self._model()
+                parts = []
 
-            def on_text(chunk):
-                parts.append(chunk)
-                return False
+                def on_text(chunk):
+                    parts.append(chunk)
+                    return False
 
-            with self._slot():
-                self._stream(
-                    hub, model, vocab_rank_messages(sentence.strip(), surface.strip(), pos, cleaned),
-                    effort, on_text, provider=provider,
-                )
-            best_idx, ordered_indices = parse_vocab_rank(''.join(parts), len(cleaned))
-            return {
-                'best_id': cleaned[best_idx - 1]['id'],
-                'order': [cleaned[i - 1]['id'] for i in ordered_indices],
-            }
+                try:
+                    with self._slot(interactive=True, stop_check=token.is_set, on_cancel=token.cancel):
+                        self._stream(
+                            hub, model, vocab_rank_messages(sentence.strip(), surface.strip(), pos, cleaned),
+                            effort, on_text, provider=provider, cancel=token,
+                        )
+                except (ClientGone, StreamCancelled):
+                    raise LookupCancelled()
+                best_idx, ordered_indices = parse_vocab_rank(''.join(parts), len(cleaned))
+                return {
+                    'best_id': cleaned[best_idx - 1]['id'],
+                    'order': [cleaned[i - 1]['id'] for i in ordered_indices],
+                }
+        finally:
+            self._unregister_lookup(ckey, handle_id)
 
     def vocab_forget(self, data):
         note_guid = data.get('note_guid')
