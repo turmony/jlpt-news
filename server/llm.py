@@ -335,15 +335,22 @@ class Hub:
     def models(self):
         with self._lock:
             now = self._clock()
-            if self._models is not None and now - self._models_at < MODELS_TTL:
+            if self._models and now - self._models_at < MODELS_TTL:
                 return [_copy_model(m) for m in self._models]
         on_efforts = {}
         result = self._fetch_models(on_efforts)
         with self._lock:
-            self._models = result
-            self._on_efforts = on_efforts
-            self._models_at = self._clock()
-        return [_copy_model(m) for m in result]
+            if result:
+                self._models = result
+                self._on_efforts = on_efforts
+                self._models_at = self._clock()
+                return [_copy_model(m) for m in result]
+            # Never cache an empty model list (often a transient upstream pool refresh):
+            # keep serving the last known non-empty list without refreshing TTL so the
+            # next request retries upstream immediately.
+            if self._models:
+                return [_copy_model(m) for m in self._models]
+        return []
 
     def _fetch_models(self, on_efforts=None):
         conn, _sock = self._connect(self.first_timeout)

@@ -606,6 +606,20 @@ class NewsService:
     def save_model(self, model):
         return self.save_settings(model=model)
 
+    def _ensure_model_in_items(self, pid, hub, items, model):
+        """Return items containing `model`, retrying upstream once if missing from a stale cache
+        (without clearing explicitly tier-blocked models)."""
+        if self._find_model(items, model):
+            return items
+        if model not in self.store.blocked_models_get(pid):
+            invalidate = getattr(hub, 'invalidate_models', None)
+            if callable(invalidate):
+                invalidate()
+                items = self._available_models(pid, hub)
+                if self._find_model(items, model):
+                    return items
+        raise NewsError('model', R_UNAVAILABLE, retryable=False)
+
     def _model(self):
         """(provider, hub, model id, effort) of the active default selection (chat/ask/gloss/rank)."""
         settings = self.store.settings()
@@ -615,8 +629,7 @@ class NewsService:
         model = self._effective_selected(pid, settings, items)
         if not model:
             raise NewsError('model', R_NO_MODEL, retryable=False)
-        if not self._find_model(items, model):
-            raise NewsError('model', R_UNAVAILABLE, retryable=False)
+        items = self._ensure_model_in_items(pid, hub, items, model)
         return pid, hub, model, self._effective_effort(pid, model, settings, items, scope='default')
 
     def _analysis_model(self):
@@ -628,14 +641,12 @@ class NewsService:
         items = self._available_models(pid, hub)
         saved = self._saved_analysis_model(settings, pid)
         if saved is not None:
-            if not self._find_model(items, saved):
-                raise NewsError('model', R_UNAVAILABLE, retryable=False)
+            items = self._ensure_model_in_items(pid, hub, items, saved)
             return pid, hub, saved, self._effective_effort(pid, saved, settings, items, scope='analysis')
         model = self._effective_selected(pid, settings, items)
         if not model:
             raise NewsError('model', R_NO_MODEL, retryable=False)
-        if not self._find_model(items, model):
-            raise NewsError('model', R_UNAVAILABLE, retryable=False)
+        items = self._ensure_model_in_items(pid, hub, items, model)
         return pid, hub, model, self._effective_effort(pid, model, settings, items, scope='default')
 
     @staticmethod

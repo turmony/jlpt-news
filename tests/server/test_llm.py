@@ -308,6 +308,23 @@ class ModelsTests(HubTestCase):
         now[0] += 2
         self.assertEqual([m['id'] for m in hub.models()], ['New'])
 
+    def test_empty_models_never_cached_and_falls_back_to_last_non_empty(self):
+        now = [1000.0]
+        fake = FakeHub([], [])
+        self.addCleanup(fake.close)
+        hub = Hub(fake.base_url, KEY, clock=lambda: now[0])
+        # Cold start empty response is not cached; next call immediately sees recovered list.
+        self.assertEqual(hub.models(), [])
+        fake.models = [{'id': 'A', 'name': 'Model A'}]
+        self.assertEqual([m['id'] for m in hub.models()], ['A'])
+        # After TTL expires, transient empty response falls back to last non-empty list without refreshing TTL.
+        now[0] += 301
+        fake.models = []
+        self.assertEqual([m['id'] for m in hub.models()], ['A'])
+        # Next call immediately retries upstream and picks up the new non-empty list.
+        fake.models = [{'id': 'B', 'name': 'Model B'}]
+        self.assertEqual([m['id'] for m in hub.models()], ['B'])
+
     def test_codebuddy_models_shape_credits_and_supported_efforts(self):
         models = [
             {'id': 'global:default-model', 'name': 'Auto', 'credits': 'x0.15'},

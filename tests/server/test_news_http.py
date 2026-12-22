@@ -360,6 +360,19 @@ class CodeBuddyProviderTests(NewsHTTPBase):
         self.assertEqual((err['stage'], err['reason'], err['retryable']), ('model', '当前模型不可用，请重新选择', False))
         self.assertEqual(self.fake.requests, [])
 
+    def test_stale_model_cache_refreshes_once_before_reporting_unavailable(self):
+        self.use(script=[('chunks', ['<meaning>恢复</meaning>'], 0)], select='Recovered-Model')
+        self.login()
+        # Prime cache with default FakeHub models (does not yet contain Recovered-Model).
+        self.json('/api/news/models')
+        # Now upstream offers Recovered-Model; /gloss auto-refreshes stale cache and succeeds.
+        self.fake.models = list(self.fake.models) + [{'id': 'Recovered-Model', 'name': 'Recovered'}]
+        self.assertEqual(
+            self.json('/api/news/gloss', {'lemma': '山', 'reading': 'やま', 'pos': '名詞'}),
+            {'meaning': '恢复'},
+        )
+        self.assertEqual(self.fake.requests[-1]['model'], 'Recovered-Model')
+
     def test_gloss_newer_seq_cancels_inflight_older_request_and_frees_slot(self):
         self.use(script=[('silent', 5), ('chunks', ['<meaning>三字词</meaning>'], 0)], first_timeout=5, total_timeout=10)
         self.svc.slots = threading.BoundedSemaphore(1)
