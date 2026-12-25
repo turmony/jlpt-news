@@ -19,6 +19,7 @@ import {clientInfo, errorLine, NewsFailure, postJSON, progressLine, streamSSE} f
 import {bindSheetDrag, hideAnimated, node, roundNode, scriptBug, sendIcon, showAnimated, stopIcon} from './chat-ui.mjs';
 import {articleContextFor, orderedSentenceIds, paragraphFor} from './preanalyze.mjs';
 import {clearSelection} from './reader.mjs';
+import {alignBreakdownChunks} from './breakdown.mjs';
 
 export const MAX_ROUNDS = 6;
 // The server's limits (server/news.py): longer texts are cut here, so one long answer cannot get every
@@ -45,20 +46,6 @@ function clientTzOffsetMin() {
 function grammarFailureInfo(error, path) {
   if (error instanceof NewsFailure) return error.info;
   return clientInfo(`脚本出错：${error?.message || error}`, path);
-}
-
-function chunkItem(data) {
-  const item = node('li', 'news-chunk-item');
-  const head = node('div', 'news-chunk-head');
-  if (data.phrase) {
-    const phraseEl = node('span', 'news-chunk-phrase', data.phrase);
-    phraseEl.lang = 'ja';
-    head.append(phraseEl);
-  }
-  if (data.role) head.append(node('span', 'news-chunk-role', data.role));
-  if (head.children.length) item.append(head);
-  if (data.note) item.append(node('p', 'news-chunk-note', data.note));
-  return item;
 }
 
 export function mountPanel(layer, marker, {onOpen = null} = {}) {
@@ -525,6 +512,143 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     else delete root.dataset.analysis;
   }
 
+  function createBreakdownView(sentenceText) {
+    const breakdown = section('news-panel-breakdown', '句式拆解');
+    breakdown.hidden = true;
+    const skeletonBox = node('div', 'news-skeleton');
+    skeletonBox.hidden = true;
+    const lineEl = node('p', 'news-ul-sentence');
+    lineEl.lang = 'ja';
+    lineEl.hidden = true;
+    const noteList = node('ol', 'news-ul-notes');
+    noteList.setAttribute('role', 'list');
+    breakdown.append(skeletonBox, lineEl, noteList);
+
+    const rawChunks = [];
+    const spanMap = new Map();
+    const noteMap = new Map();
+    let activeId = null;
+
+    function syncActive() {
+      for (const [id, spanEl] of spanMap) {
+        const isActive = activeId === id;
+        spanEl.classList.toggle('is-active', isActive);
+        spanEl.setAttribute('aria-pressed', String(isActive));
+      }
+      for (const [id, {li, row}] of noteMap) {
+        const isActive = activeId === id;
+        li.classList.toggle('is-active', isActive);
+        if (row.tagName === 'BUTTON') row.setAttribute('aria-pressed', String(isActive));
+      }
+    }
+
+    function toggleActive(id) {
+      activeId = activeId === id ? null : id;
+      syncActive();
+    }
+
+    function render() {
+      const {items, spans, hasInline} = alignBreakdownChunks(sentenceText, rawChunks);
+      if (activeId !== null && !items.some(i => i.id === activeId)) activeId = null;
+      spanMap.clear();
+      noteMap.clear();
+
+      if (hasInline) {
+        const nodes = [];
+        let pos = 0;
+        for (const item of spans) {
+          if (item.start > pos) nodes.push(sentenceText.slice(pos, item.start));
+          const spanEl = node('span', 'news-ul-span');
+          spanEl.dataset.color = String(item.color);
+          spanEl.dataset.chunkId = String(item.id);
+          spanEl.setAttribute('role', 'button');
+          spanEl.setAttribute('tabindex', '0');
+          spanEl.setAttribute('aria-pressed', 'false');
+          spanEl.addEventListener('click', () => toggleActive(item.id));
+          spanEl.addEventListener('keydown', event => {
+            if (event.key === 'Enter') {
+              event.preventDefault();
+              toggleActive(item.id);
+            } else if (event.key === ' ') {
+              event.preventDefault();
+            }
+          });
+          spanEl.addEventListener('keyup', event => {
+            if (event.key === ' ') toggleActive(item.id);
+          });
+          const badge = node('span', 'news-ul-num', String(item.num));
+          badge.setAttribute('aria-hidden', 'true');
+          spanEl.append(badge, sentenceText.slice(item.start, item.end));
+          spanMap.set(item.id, spanEl);
+          nodes.push(spanEl);
+          pos = item.end;
+        }
+        if (pos < sentenceText.length) nodes.push(sentenceText.slice(pos));
+        lineEl.replaceChildren(...nodes);
+        lineEl.hidden = false;
+      } else {
+        lineEl.replaceChildren();
+        lineEl.hidden = true;
+      }
+
+      const rows = items.map(item => {
+        const li = node('li', 'news-ul-note-item');
+        li.dataset.color = String(item.color);
+        const row = node(item.matched ? 'button' : 'div', item.matched ? 'news-ul-note-row' : 'news-ul-note-row is-static');
+        if (item.matched) {
+          row.type = 'button';
+          row.setAttribute('aria-pressed', 'false');
+          row.addEventListener('click', () => toggleActive(item.id));
+        }
+        const badge = node('span', 'news-ul-num', String(item.num));
+        row.append(badge);
+        const content = node('div', 'news-ul-note-content');
+        const head = node('div', 'news-ul-note-head');
+        if (item.role) head.append(node('span', 'news-ul-note-role', item.role));
+        if (!item.matched && item.phrase) {
+          const phraseEl = node('span', 'news-ul-note-phrase', item.phrase);
+          phraseEl.lang = 'ja';
+          head.append(phraseEl);
+        }
+        if (head.children.length) content.append(head);
+        if (item.note) content.append(node('p', 'news-ul-note-text', item.note));
+        row.append(content);
+        li.append(row);
+        noteMap.set(item.id, {li, row});
+        return li;
+      });
+      noteList.replaceChildren(...rows);
+      syncActive();
+      if (items.length) breakdown.hidden = false;
+    }
+
+    return {
+      block: breakdown,
+      setSkeleton(data) {
+        const jp = (data.jp || '').trim();
+        const zh = (data.zh || '').trim();
+        if (!jp && !zh) return;
+        skeletonBox.replaceChildren();
+        skeletonBox.append(node('span', 'news-skeleton-tag', '主干'));
+        const content = node('div', 'news-skeleton-body');
+        if (jp) {
+          const jpEl = node('span', 'news-skeleton-jp', jp);
+          jpEl.lang = 'ja';
+          content.append(jpEl);
+        }
+        if (zh) content.append(node('span', 'news-skeleton-zh', zh));
+        skeletonBox.append(content);
+        skeletonBox.hidden = false;
+        breakdown.hidden = false;
+      },
+      addChunk(data) {
+        if (!data.phrase && !data.role && !data.note) return;
+        rawChunks.push(data);
+        render();
+      },
+    };
+  }
+
   function analyze() {
     analyzing?.abort();
     grammarSyncAbort?.abort();
@@ -545,12 +669,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const getSentenceCtx = () => ({sentence: currentSentenceText, translation: currentTranslationText});
     const translation = section('news-panel-translation', '译文');
     translation.hidden = true;
-    const breakdown = section('news-panel-breakdown', '句式拆解');
-    breakdown.hidden = true;
-    const skeletonBox = node('div', 'news-skeleton');
-    skeletonBox.hidden = true;
-    const chunkList = node('ul', 'news-chunks');
-    breakdown.append(skeletonBox, chunkList);
+    const breakdown = createBreakdownView(currentSentenceText);
     const grammar = section('news-panel-grammar', '核心语法');
     grammar.hidden = true;
     const list = node('ul', 'news-grammar');
@@ -560,7 +679,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const status = node('div', 'news-panel-status');
     const progress = progressLine('正在发送…');
     status.append(progress);
-    body.replaceChildren(originalBlock(sentence), translation, breakdown, grammar, extra, status, chat);
+    body.replaceChildren(originalBlock(sentence), translation, breakdown.block, grammar, extra, status, chat);
     body.scrollTop = 0;
 
     const handlers = {
@@ -572,26 +691,10 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
         translation.hidden = false;
       },
       skeleton(data) {
-        const jp = (data.jp || '').trim();
-        const zh = (data.zh || '').trim();
-        if (!jp && !zh) return;
-        skeletonBox.replaceChildren();
-        skeletonBox.append(node('span', 'news-skeleton-tag', '主干'));
-        const content = node('div', 'news-skeleton-body');
-        if (jp) {
-          const jpEl = node('span', 'news-skeleton-jp', jp);
-          jpEl.lang = 'ja';
-          content.append(jpEl);
-        }
-        if (zh) content.append(node('span', 'news-skeleton-zh', zh));
-        skeletonBox.append(content);
-        skeletonBox.hidden = false;
-        breakdown.hidden = false;
+        breakdown.setSkeleton(data);
       },
       chunk(data) {
-        if (!data.phrase && !data.role && !data.note) return;
-        chunkList.append(chunkItem(data));
-        breakdown.hidden = false;
+        breakdown.addChunk(data);
       },
       grammar(data) {
         // Keep at most 1 core grammar item.

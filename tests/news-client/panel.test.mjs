@@ -588,11 +588,45 @@ test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 
   assert.equal(layer.find(n => n.classList.contains('news-skeleton-jp')).textContent, '台風が島に接近する');
   assert.equal(layer.find(n => n.classList.contains('news-skeleton-zh')).textContent, '台风接近岛屿');
 
-  const chunks = layer.findAll(n => n.classList.contains('news-chunk-item'));
-  assert.equal(chunks.length, 2);
-  assert.equal(chunks[0].find(n => n.classList.contains('news-chunk-phrase')).textContent, '強い勢力で');
-  assert.equal(chunks[0].find(n => n.classList.contains('news-chunk-role')).textContent, '状态 → 接近する');
-  assert.match(chunks[0].find(n => n.classList.contains('news-chunk-note')).textContent, /伴随状态/);
+  const ulSentence = layer.find(n => n.classList.contains('news-ul-sentence'));
+  assert.ok(ulSentence && !ulSentence.hidden, 'underlined sentence shown when a chunk matches');
+  const ulSpans = ulSentence.findAll(n => n.classList.contains('news-ul-span'));
+  assert.equal(ulSpans.length, 1);
+  assert.equal(ulSpans[0].dataset.color, '0');
+  assert.equal(ulSpans[0].find(n => n.classList.contains('news-ul-num')).textContent, '1');
+  assert.equal(ulSpans[0].textContent, '1強い勢力で');
+
+  const notes = layer.findAll(n => n.classList.contains('news-ul-note-item'));
+  assert.equal(notes.length, 2);
+  // Row 1 matched inline: shows numbered badge, role, and note without duplicating the phrase.
+  assert.equal(notes[0].dataset.color, '0');
+  assert.equal(notes[0].find(n => n.classList.contains('news-ul-num')).textContent, '1');
+  assert.equal(notes[0].find(n => n.classList.contains('news-ul-note-role')).textContent, '状态 → 接近する');
+  assert.equal(notes[0].find(n => n.classList.contains('news-ul-note-phrase')), null);
+  assert.match(notes[0].find(n => n.classList.contains('news-ul-note-text')).textContent, /伴随状态/);
+
+  // Row 2 did not appear in SENTENCE.tokens: keeps inline phrase so no information is lost.
+  assert.equal(notes[1].dataset.color, '1');
+  assert.equal(notes[1].find(n => n.classList.contains('news-ul-num')).textContent, '2');
+  assert.equal(notes[1].find(n => n.classList.contains('news-ul-note-role')).textContent, '谓语核心');
+  assert.equal(notes[1].find(n => n.classList.contains('news-ul-note-phrase')).textContent, '接近するおそれがある');
+  assert.equal(notes[1].find(n => n.classList.contains('news-ul-note-text')).textContent, '有接近的可能。');
+  assert.equal(notes[1].find(n => n.classList.contains('news-ul-note-row')).tagName, 'DIV');
+
+  // Bidirectional click highlight between the underlined span and its numbered note row.
+  const row1Btn = notes[0].find(n => n.classList.contains('news-ul-note-row'));
+  assert.equal(row1Btn.tagName, 'BUTTON');
+  ulSpans[0].click();
+  assert.equal(ulSpans[0].classList.contains('is-active'), true);
+  assert.equal(ulSpans[0].getAttribute('aria-pressed'), 'true');
+  assert.equal(notes[0].classList.contains('is-active'), true);
+  assert.equal(row1Btn.getAttribute('aria-pressed'), 'true');
+
+  row1Btn.click();
+  assert.equal(ulSpans[0].classList.contains('is-active'), false);
+  assert.equal(ulSpans[0].getAttribute('aria-pressed'), 'false');
+  assert.equal(notes[0].classList.contains('is-active'), false);
+  assert.equal(row1Btn.getAttribute('aria-pressed'), 'false');
 
   // Prev is disabled on sentence 1; Next is enabled and steps to sentence 2.
   const [prevBtn, nextBtn] = layer.findAll(n => n.classList.contains('news-panel-nav-btn'));
