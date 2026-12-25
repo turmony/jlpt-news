@@ -86,7 +86,11 @@ class RealModelTests(unittest.TestCase):
     def assertParsedCleanly(self, result):
         extra = [data['text'] for _t, name, data in result['events'] if name == 'extra']
         self.assertEqual(extra, [], '标签之外有多余内容，原始回复：\n%s' % result['text'])
-        self.assertEqual(self.names(result).count('translation'), 1, result['text'])
+        self.assertNotIn('translation', self.names(result), result['text'])
+        self.assertTrue(
+            any(n in ('skeleton', 'chunk') for n in self.names(result)),
+            '没有句式拆解：\n%s' % result['text'],
+        )
         self.assertTrue(self.items(result), '没有语法条目：\n%s' % result['text'])
 
     # -- gloss ---------------------------------------------------------------
@@ -133,8 +137,8 @@ class RealModelTests(unittest.TestCase):
                 for item in self.items(result):
                     for field in REQUIRED_ITEM_FIELDS:
                         self.assertTrue(item[field], '语法条目缺少 <%s>：%r' % (field, item))
-                translation = [d for _t, n, d in result['events'] if n == 'translation']
-                self.assertTrue(translation and translation[0]['text'], result['text'])
+                skeletons = [d for _t, n, d in result['events'] if n == 'skeleton']
+                self.assertTrue(skeletons and (skeletons[0]['jp'] or skeletons[0]['zh']), result['text'])
 
     def test_sections_arrive_incrementally(self):
         result = self.analysis(None)

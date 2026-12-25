@@ -1,5 +1,5 @@
-// The whole-sentence analysis panel on the news page: translation, optional long-sentence
-// breakdown (core skeleton + 2–5 semantic chunks), optional single core grammar item (with
+// The whole-sentence analysis panel on the news page: underline-style sentence breakdown
+// (core skeleton + color-coded underlined chunks), optional single core grammar item (with
 // Kanzen N4–N1 sync), and a Gemini-style follow-up conversation about the sentence.
 // Listens to jlpt:select-sentence {sentenceId} on document; header offers ‹ 上一句 / 下一句 ›
 // navigation in reading order.
@@ -216,14 +216,6 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   }
 
   // ---- Analysis ----
-  function originalBlock(sentence) {
-    const block = section('news-panel-original', '原文');
-    const text = node('p', 'news-panel-sentence', sentence.tokens.map(token => token.s).join(''));
-    text.lang = 'ja';
-    block.append(text);
-    return block;
-  }
-
   function announceGrammar(message) {
     grammarLive.textContent = '';
     grammarLive.textContent = message;
@@ -665,10 +657,7 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
 
     const sentence = marker.sentence(sentenceId);
     const currentSentenceText = sentence.tokens.map(token => token.s).join('');
-    let currentTranslationText = '';
-    const getSentenceCtx = () => ({sentence: currentSentenceText, translation: currentTranslationText});
-    const translation = section('news-panel-translation', '译文');
-    translation.hidden = true;
+    const getSentenceCtx = () => ({sentence: currentSentenceText, translation: ''});
     const breakdown = createBreakdownView(currentSentenceText);
     const grammar = section('news-panel-grammar', '核心语法');
     grammar.hidden = true;
@@ -679,17 +668,11 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
     const status = node('div', 'news-panel-status');
     const progress = progressLine('正在发送…');
     status.append(progress);
-    body.replaceChildren(originalBlock(sentence), translation, breakdown.block, grammar, extra, status, chat);
+    body.replaceChildren(breakdown.block, grammar, extra, status, chat);
     body.scrollTop = 0;
 
     const handlers = {
       progress(data) { progress.textContent = data.text; },
-      translation(data) {
-        currentTranslationText = (data.text || '').trim();
-        translation.querySelector('.news-translation')?.remove();
-        translation.append(node('p', 'news-translation', data.text || ''));
-        translation.hidden = false;
-      },
       skeleton(data) {
         breakdown.setSkeleton(data);
       },

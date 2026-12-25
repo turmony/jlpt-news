@@ -1137,8 +1137,7 @@
 .news-panel-section h3 { margin: 16px 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .news-panel-section:first-child h3 { margin-top: 0; }
 .news-panel-section p { margin: 0; }
-.news-panel-sentence { font-size: 17px; line-height: 1.9; }
-/* Long-sentence breakdown: 1-line core skeleton + color-coded underlined sentence + compact numbered notes. */
+/* Sentence breakdown: 1-line core skeleton + color-coded underlined sentence + compact numbered notes. */
 .news-skeleton {
   display: flex;
   align-items: flex-start;
@@ -1181,7 +1180,7 @@
 }
 /* Underline-style breakdown chunks: color-coded single solid underlines + numbered compact notes. */
 .news-ul-sentence {
-  margin-top: 10px !important;
+  margin-top: 6px !important;
   padding: 9px 11px;
   border: 1px solid var(--line);
   border-radius: 12px;
@@ -1191,6 +1190,7 @@
   color: var(--text);
   overflow-wrap: anywhere;
 }
+.news-skeleton:not([hidden]) + .news-ul-sentence { margin-top: 10px !important; }
 .news-ul-sentence[hidden] { display: none; }
 .news-ul-span,
 .news-ul-note-item { --chunk-c: var(--ul-c0); }

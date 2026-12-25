@@ -1277,6 +1277,18 @@ class NewsService:
         return ''.join(tokens), '' if start is None else ''.join(tokens[start:end + 1])
 
     # -- analysis ----------------------------------------------------------------
+    @staticmethod
+    def _is_breakdown_event(name, data):
+        if name == 'skeleton':
+            return bool((data.get('jp') or '').strip() or (data.get('zh') or '').strip())
+        if name == 'chunk':
+            return bool(
+                (data.get('phrase') or '').strip()
+                or (data.get('role') or '').strip()
+                or (data.get('note') or '').strip()
+            )
+        return False
+
     def _emit_analysis_event(self, emit, name, data, sentence=''):
         if name == 'grammar':
             data = self.grammar.enrich_item(data, sentence=sentence)
@@ -1285,11 +1297,8 @@ class NewsService:
     def _replay_cached_analysis(self, cached, emit, sentence=''):
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
-        has_translation = any(
-            name == 'translation' and bool((data.get('text') or '').strip())
-            for name, data in cached_events
-        )
-        if has_translation:
+        has_breakdown = any(self._is_breakdown_event(name, data) for name, data in cached_events)
+        if has_breakdown:
             # Keep at most MAX_GRAMMAR_ITEMS grammar items.
             grammar_indices = [i for i, (name, _) in enumerate(cached_events) if name == 'grammar']
             keep_grammar = set(grammar_indices[:MAX_GRAMMAR_ITEMS])
@@ -1360,7 +1369,7 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
-            has_translation = [False]
+            has_breakdown = [False]
             grammar_emitted = [0]
 
             def send(events):
@@ -1368,8 +1377,8 @@ class NewsService:
                 for name, data in events:
                     if name != 'extra':
                         sections[0] += 1
-                    if name == 'translation' and (data.get('text') or '').strip():
-                        has_translation[0] = True
+                    if self._is_breakdown_event(name, data):
+                        has_breakdown[0] = True
                     if name == 'grammar':
                         if grammar_emitted[0] >= MAX_GRAMMAR_ITEMS:
                             continue
@@ -1394,8 +1403,8 @@ class NewsService:
                 send(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
-                if not has_translation[0]:
-                    raise NewsError('format', '回复缺少译文')
+                if not has_breakdown[0]:
+                    raise NewsError('format', '回复缺少句式拆解')
                 analysis_text = ''.join(parts)
                 self.store.analysis_put(cache_key, analysis_text)
                 emit('done', {'analysis_text': analysis_text})
@@ -1428,7 +1437,7 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
-            has_translation = [False]
+            has_breakdown = [False]
 
             def check_emit(_event, _data=None):
                 if stop_check():
@@ -1436,12 +1445,10 @@ class NewsService:
 
             def record(events):
                 for name, data in events:
-                    if name == 'selection':
-                        continue
                     if name != 'extra':
                         sections[0] += 1
-                    if name == 'translation' and (data.get('text') or '').strip():
-                        has_translation[0] = True
+                    if self._is_breakdown_event(name, data):
+                        has_breakdown[0] = True
 
             def on_text(chunk):
                 if stop_check():
@@ -1464,8 +1471,8 @@ class NewsService:
                 record(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
-                if not has_translation[0]:
-                    raise NewsError('format', '回复缺少译文')
+                if not has_breakdown[0]:
+                    raise NewsError('format', '回复缺少句式拆解')
                 analysis_text = ''.join(parts)
                 self.store.analysis_put(cache_key, analysis_text)
             except BaseException as exc:

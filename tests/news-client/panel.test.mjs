@@ -245,7 +245,7 @@ test('Gemini-style chat markup: clean bubbles without prefixes, sparkle icon, hi
   };
 
   selectSentence();
-  streams.analyze.push('translation', {text: '台风以强劲势力接近。'}, 1);
+  streams.analyze.push('skeleton', {jp: '台風が接近する', zh: '台风接近'}, 1);
   streams.analyze.push('done', {analysis_text: '<analysis/>'}, 2);
   streams.analyze.close();
   await tick();
@@ -562,19 +562,18 @@ test('Kanzen-matched grammar shows compact book view, caps at 1 grammar item, an
   assert.deepEqual(grammarCalls.map(c => c[0]), ['/api/news/grammar/states', '/api/news/grammar/forget', '/api/news/grammar/undo']);
 });
 
-test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 → 句式拆解 → 核心语法, omitted on simple sentences, and prev/next steps across sentences', async () => {
+test('breakdown (skeleton + chunks) renders first in order 句式拆解 → 核心语法 without 原文/译文, and prev/next steps across sentences', async () => {
   const s1 = makeSSEStream();
   const s2 = makeSSEStream();
   let call = 0;
   globalThis.fetch = async () => (++call === 1 ? s1.response('a1') : s2.response('a2'));
 
   selectSentence();
-  s1.push('translation', {text: '台风维持强劲势力接近岛屿。'}, 1);
-  s1.push('skeleton', {jp: '台風が島に接近する', zh: '台风接近岛屿'}, 2);
-  s1.push('chunk', {phrase: '強い勢力で', role: '状态 → 接近する', note: '以强劲势力（で表示伴随状态）。'}, 3);
-  s1.push('chunk', {phrase: '接近するおそれがある', role: '谓语核心', note: '有接近的可能。'}, 4);
-  s1.push('grammar', {form: '〜おそれがある', level: 'N2', brief: '有…的可能', connection: '动辞书形+おそれがある', usage: '可能发生坏事', confusable: '〜かもしれない'}, 5);
-  s1.push('done', {analysis_text: '<analysis/>'}, 6);
+  s1.push('skeleton', {jp: '台風が島に接近する', zh: '台风接近岛屿'}, 1);
+  s1.push('chunk', {phrase: '強い勢力で', role: '状态 → 接近する', note: '以强劲势力（で表示伴随状态）。'}, 2);
+  s1.push('chunk', {phrase: '接近するおそれがある', role: '谓语核心', note: '有接近的可能。'}, 3);
+  s1.push('grammar', {form: '〜おそれがある', level: 'N2', brief: '有…的可能', connection: '动辞书形+おそれがある', usage: '可能发生坏事', confusable: '〜かもしれない'}, 4);
+  s1.push('done', {analysis_text: '<analysis/>'}, 5);
   s1.close();
   await tick(40);
 
@@ -582,8 +581,10 @@ test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 
   const visibleSections = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
   assert.deepEqual(
     visibleSections.map(s => s.find(n => n.tagName === 'H3')?.textContent),
-    ['原文', '译文', '句式拆解', '核心语法'],
+    ['句式拆解', '核心语法'],
   );
+  assert.equal(layer.find(n => n.classList.contains('news-panel-original')), null);
+  assert.equal(layer.find(n => n.classList.contains('news-panel-translation')), null);
 
   assert.equal(layer.find(n => n.classList.contains('news-skeleton-jp')).textContent, '台風が島に接近する');
   assert.equal(layer.find(n => n.classList.contains('news-skeleton-zh')).textContent, '台风接近岛屿');
@@ -634,8 +635,9 @@ test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 
   assert.equal(nextBtn.disabled, false);
 
   nextBtn.click();
-  s2.push('translation', {text: '呼吁尽早做好准备。'}, 1);
-  s2.push('done', {analysis_text: '<analysis/>'}, 2);
+  s2.push('skeleton', {jp: '早めの備え', zh: '尽早做好准备'}, 1);
+  s2.push('chunk', {phrase: '早めの', role: '定语 → 備え', note: '尽早的。'}, 2);
+  s2.push('done', {analysis_text: '<analysis/>'}, 3);
   s2.close();
   await tick(40);
 
@@ -644,9 +646,9 @@ test('breakdown (skeleton + chunks) renders expanded in order 原文 → 译文 
   const visible2 = body.children.filter(c => c instanceof FakeNode && c.tagName === 'SECTION' && !c.hidden);
   assert.deepEqual(
     visible2.map(s => s.find(n => n.tagName === 'H3')?.textContent),
-    ['原文', '译文'],
+    ['句式拆解'],
   );
-  assert.equal(layer.find(n => n.classList.contains('news-panel-sentence')).textContent, '早めの備え');
+  assert.equal(layer.find(n => n.classList.contains('news-ul-sentence')).textContent, '1早めの備え');
 });
 
 test('unmatched extra grammar supports one-click save, undo, and cross-article example append', async () => {
@@ -700,7 +702,7 @@ test('unmatched extra grammar supports one-click save, undo, and cross-article e
 
   // Sentence 1: brand-new unmatched grammar -> 保存 -> 已保存 + 撤销 -> 撤销 back to 保存
   selectSentence();
-  s1.push('translation', {text: '台风以强劲势力接近。'}, 1);
+  s1.push('skeleton', {jp: '台風が接近する', zh: '台风接近'}, 1);
   s1.push('grammar', {
     form: '〜おそれがある',
     level: 'N2',
@@ -723,7 +725,7 @@ test('unmatched extra grammar supports one-click save, undo, and cross-article e
   assert.equal(item1.find(n => n.classList.contains('news-grammar-saved')).textContent, '已保存');
   const savePayload = calls.find(c => c[0] === '/api/news/grammar/extra/save')[1];
   assert.equal(savePayload.sentence, '台風は強い勢力で');
-  assert.equal(savePayload.translation, '台风以强劲势力接近。');
+  assert.equal(savePayload.translation, '');
 
   const undoBtn1 = item1.find(n => n.classList.contains('news-grammar-undo'));
   undoBtn1.click();
@@ -733,7 +735,7 @@ test('unmatched extra grammar supports one-click save, undo, and cross-article e
   // Sentence 2: same grammar already saved with another sentence -> 已保存 + +加例句 -> 已加例句 + 撤销
   const nextBtn = layer.findAll(n => n.classList.contains('news-panel-nav-btn'))[1];
   nextBtn.click();
-  s2.push('translation', {text: '早做准备。'}, 1);
+  s2.push('skeleton', {jp: '早めの備え', zh: '尽早准备'}, 1);
   s2.push('grammar', {
     form: '〜おそれがある',
     level: 'N2',

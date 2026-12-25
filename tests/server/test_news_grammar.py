@@ -368,7 +368,7 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
         static.mkdir()
         (static / 'index.html').write_text('home')
         xml_hit = [
-            '<analysis><translation>在开幕之际发表了讲话。</translation><grammar>',
+            '<analysis><breakdown><skeleton><jp>挨拶した</jp><zh>发表了讲话</zh></skeleton></breakdown><grammar>',
             '<item related="true"><form>〜にあたり</form><level>N2</level><brief>大模型简介</brief>'
             '<connection>大模型接续</connection><usage>表示在开幕之际</usage><confusable>不要显示</confusable></item>',
             '<item related="false"><form>〜ている</form><level>N5</level><brief>多余第二条</brief>'
@@ -376,7 +376,7 @@ class GrammarBridgeSyncAndHTTPTests(unittest.TestCase):
             '</grammar></analysis>',
         ]
         xml_miss = [
-            '<analysis><translation>有可能下雨。</translation><grammar>',
+            '<analysis><breakdown><skeleton><jp>雨が降る</jp><zh>可能下雨</zh></skeleton></breakdown><grammar>',
             '<item related="false"><form>〜おそれがある</form><level>N3</level><brief>有…的可能</brief>'
             '<connection>动辞书形+おそれがある</connection><usage>原样保留</usage><confusable>〜かもしれない</confusable></item>',
             '</grammar></analysis>',

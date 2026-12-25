@@ -187,7 +187,7 @@ class AccessTests(base.NewsHTTPBase):
             self.assertEqual(raw.decode('utf-8'), code)
 
     def test_streams_carry_cors_headers_for_listed_origin_requests(self):
-        self.use(script=[('chunks', ['<translation>x</translation>'], 0)])
+        self.use(script=[('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>正文</zh></skeleton></breakdown></analysis>'], 0)])
         status, response, raw = self.call('POST', '/api/news/analyze', {'Origin': SITE}, self.analyze_body(), cookie=False)
         self.assertEqual(status, 200, raw)
         self.assertEqual(response.getheader('Content-Type'), 'text/event-stream')

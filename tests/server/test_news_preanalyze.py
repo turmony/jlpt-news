@@ -8,7 +8,7 @@ import unittest
 
 from tests.server import test_news_http as base
 
-OK_XML = '<analysis><translation>译文</translation></analysis>'
+OK_XML = '<analysis><breakdown><skeleton><jp>文です</jp><zh>是句子</zh></skeleton></breakdown></analysis>'
 SITE = 'https://news.example'
 SITES = [{'name': '测试新闻', 'origin': SITE, 'match': SITE + '/a/*', 'path': '^/a/[0-9]+$', 'parts': ['h1']}]
 
@@ -81,7 +81,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
                 'paragraphs': payload['paragraphs'],
                 'paragraph_index': item['p'],
             })
-            self.assertEqual(dict(events)['translation']['text'], '译文')
+            self.assertEqual(dict(events)['skeleton']['zh'], '是句子')
             self.assertNotIn('progress', [n for n, _ in events])
         self.assertEqual(len(self.fake.requests), 4)
         # All 4 preanalyze prompts received the identical full-article context prefix.
@@ -243,9 +243,9 @@ class PreanalyzeTests(base.NewsHTTPBase):
 
     def test_interactive_analyze_deduplicates_inflight_preanalyze_and_gets_slot_headroom(self):
         self.use(script=[
-            ('chunks', ['<analysis><translation>共享译文</translation>', '</analysis>'], 0.25),
-            ('chunks', ['<analysis><translation>共享译文</translation>', '</analysis>'], 0.25),
-            ('chunks', ['<analysis><translation>实时译文</translation></analysis>'], 0),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>一</jp><zh>共享主干</zh></skeleton></breakdown>', '</analysis>'], 0.25),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>二</jp><zh>共享主干</zh></skeleton></breakdown>', '</analysis>'], 0.25),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>三</jp><zh>实时主干</zh></skeleton></breakdown></analysis>'], 0),
         ], first_timeout=5, total_timeout=10)
         self.login()
         payload = article_payload('去重测试', ['第一句です。', '第二句です。'])
@@ -264,7 +264,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
             'paragraphs': payload['paragraphs'],
             'paragraph_index': 0,
         })
-        self.assertEqual(dict(live_same)['translation']['text'], '共享译文')
+        self.assertEqual(dict(live_same)['skeleton']['zh'], '共享主干')
 
         done = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
         self.assertEqual(done['cached'], 2)
@@ -273,29 +273,29 @@ class PreanalyzeTests(base.NewsHTTPBase):
         # Also verify slot headroom: while 2 pre-analysis workers hold 2 of 3 slots, an interactive
         # request on a different sentence runs immediately without queueing.
         self.fake.script = [
-            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
-            ('chunks', ['<analysis><translation>后台</translation>', '</analysis>'], 0.35),
-            ('chunks', ['<analysis><translation>不排队</translation></analysis>'], 0),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>甲</jp><zh>后台</zh></skeleton></breakdown>', '</analysis>'], 0.35),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>乙</jp><zh>后台</zh></skeleton></breakdown>', '</analysis>'], 0.35),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>丙</jp><zh>不排队</zh></skeleton></breakdown></analysis>'], 0),
         ]
         self.fake._served = 0
         payload2 = article_payload('槽位优先', ['甲です。', '乙です。'])
         self.json('/api/news/preanalyze/start', payload2)
         self.assertTrue(self.fake.wait_requests(4))
         live_other = self.sse('/api/news/analyze', {'paragraph': '丙です。', 'tokens': list('丙です。'), 'start': None, 'end': None})
-        self.assertEqual(dict(live_other)['translation']['text'], '不排队')
+        self.assertEqual(dict(live_other)['skeleton']['zh'], '不排队')
         self.assertNotIn(('progress', {'stage': 'model', 'text': '排队中…'}), live_other)
         self.wait_status(payload2, lambda s: s['task'] and s['task']['status'] == 'done')
 
-    def test_preanalyze_rejects_reply_missing_translation_and_retries(self):
-        no_tr = '<analysis><breakdown><skeleton><jp>一です</jp><zh>是一</zh></skeleton></breakdown></analysis>'
+    def test_preanalyze_rejects_reply_missing_breakdown_and_retries(self):
+        no_bd = '<analysis><grammar><item><form>〜です</form><level>N5</level><brief>敬体</brief><connection>名+です</connection><usage>结句</usage></item></grammar></analysis>'
         self.use(script=[
-            ('chunks', [no_tr], 0),
+            ('chunks', [no_bd], 0),
             ('chunks', [OK_XML], 0),
         ])
         self.svc.preanalyze.max_concurrency = 1
         self.svc.preanalyze.retry_backoffs = (0.0, 0.0)
         self.login()
-        payload = article_payload('缺译文重试', ['一です。'])
+        payload = article_payload('缺拆解重试', ['一です。'])
 
         self.json('/api/news/preanalyze/start', payload)
         done = self.wait_status(payload, lambda s: s['task'] and s['task']['status'] == 'done')
@@ -305,10 +305,10 @@ class PreanalyzeTests(base.NewsHTTPBase):
     def test_force_repreanalyze_clears_cache_and_tracks_credits_remaining_and_used(self):
         bal = [820.0]
         self.use(script=[
-            ('chunks', ['<analysis><translation>旧译文一</translation></analysis>'], 0, 0.04),
-            ('chunks', ['<analysis><translation>旧译文二</translation></analysis>'], 0, 0.06),
-            ('chunks', ['<analysis><translation>新译文一</translation></analysis>'], 0, 0.05),
-            ('chunks', ['<analysis><translation>新译文二</translation></analysis>'], 0, 0.07),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>一</jp><zh>旧主干一</zh></skeleton></breakdown></analysis>'], 0, 0.04),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>二</jp><zh>旧主干二</zh></skeleton></breakdown></analysis>'], 0, 0.06),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>一</jp><zh>新主干一</zh></skeleton></breakdown></analysis>'], 0, 0.05),
+            ('chunks', ['<analysis><breakdown><skeleton><jp>二</jp><zh>新主干二</zh></skeleton></breakdown></analysis>'], 0, 0.07),
         ])
         self.fake.credits = lambda: {
             'total_credits': bal[0], 'total_used': 0.0, 'total_available': bal[0], 'scope': 'global',
@@ -347,7 +347,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
         self.assertAlmostEqual(done2['task']['credit_used'], 0.12, places=4)
         self.assertEqual(done2['credits']['available'], 819.78)
 
-        # Interactive /analyze now serves the refreshed translation from cache.
+        # Interactive /analyze now serves the refreshed breakdown from cache.
         ev = self.sse('/api/news/analyze', {
             'paragraph': payload['paragraphs'][0],
             'tokens': list('第一句です。'),
@@ -356,7 +356,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
             'paragraphs': payload['paragraphs'],
             'paragraph_index': 0,
         })
-        self.assertEqual(dict(ev)['translation']['text'], '新译文一')
+        self.assertEqual(dict(ev)['skeleton']['zh'], '新主干一')
         self.assertEqual(len(self.fake.requests), 4)
 
     def test_status_handles_missing_model_gracefully_and_cors_works_for_listed_origin(self):
@@ -451,7 +451,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
             'paragraphs': payload['paragraphs'],
             'paragraph_index': 0,
         })
-        self.assertEqual(dict(ev)['translation']['text'], '译文')
+        self.assertEqual(dict(ev)['skeleton']['zh'], '是句子')
         self.assertEqual(len(self.fake.requests), 3)
 
         # Follow-up ask, full-article chat and gloss all use default model (Auto), never the expensive analysis model.
@@ -493,7 +493,7 @@ class PreanalyzeTests(base.NewsHTTPBase):
             'start': None,
             'end': None,
         })
-        self.assertEqual(dict(uncached_ev)['translation']['text'], '译文')
+        self.assertEqual(dict(uncached_ev)['skeleton']['zh'], '是句子')
         self.assertEqual(self.fake.requests[-1]['model'], 'DeepSeek-V4-Pro')
         self.assertEqual(self.fake.requests[-1]['reasoning_effort'], 'high')
 

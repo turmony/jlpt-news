@@ -76,7 +76,7 @@ class SegmentTests(JobTestBase):
         frames, times = self.follow('/api/news/analyze', self.analyze_body(0, 1))
         events = [(name, data) for _, name, data in frames if name != 'resume']
         self.assertEqual(events[-1], ('done', {'analysis_text': ''.join(ANALYSIS)}), events)
-        self.assertIn('translation', [n for n, _ in events])
+        self.assertIn('skeleton', [n for n, _ in events])
         self.assertGreaterEqual(len(times), 3)              # one connection could not carry it
         self.assertTrue(all(t < 1.6 for t in times), times)  # and none ran far past the segment
         ids = [i for i, name, _ in frames if name != 'resume']
