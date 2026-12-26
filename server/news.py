@@ -1278,9 +1278,11 @@ class NewsService:
 
     # -- analysis ----------------------------------------------------------------
     @staticmethod
+    def _is_translation_event(name, data):
+        return name == 'translation' and bool((data.get('text') or '').strip())
+
+    @staticmethod
     def _is_breakdown_event(name, data):
-        if name == 'skeleton':
-            return bool((data.get('jp') or '').strip() or (data.get('zh') or '').strip())
         if name == 'chunk':
             return bool(
                 (data.get('phrase') or '').strip()
@@ -1297,8 +1299,9 @@ class NewsService:
     def _replay_cached_analysis(self, cached, emit, sentence=''):
         replay_parser = AnalysisParser()
         cached_events = replay_parser.feed(cached) + replay_parser.close()
+        has_translation = any(self._is_translation_event(name, data) for name, data in cached_events)
         has_breakdown = any(self._is_breakdown_event(name, data) for name, data in cached_events)
-        if has_breakdown:
+        if has_translation and has_breakdown:
             # Keep at most MAX_GRAMMAR_ITEMS grammar items.
             grammar_indices = [i for i, (name, _) in enumerate(cached_events) if name == 'grammar']
             keep_grammar = set(grammar_indices[:MAX_GRAMMAR_ITEMS])
@@ -1369,6 +1372,7 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
+            has_translation = [False]
             has_breakdown = [False]
             grammar_emitted = [0]
 
@@ -1377,6 +1381,8 @@ class NewsService:
                 for name, data in events:
                     if name != 'extra':
                         sections[0] += 1
+                    if self._is_translation_event(name, data):
+                        has_translation[0] = True
                     if self._is_breakdown_event(name, data):
                         has_breakdown[0] = True
                     if name == 'grammar':
@@ -1403,6 +1409,8 @@ class NewsService:
                 send(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
+                if not has_translation[0]:
+                    raise NewsError('format', '回复缺少译文')
                 if not has_breakdown[0]:
                     raise NewsError('format', '回复缺少句式拆解')
                 analysis_text = ''.join(parts)
@@ -1437,6 +1445,7 @@ class NewsService:
             parser = AnalysisParser()
             parts = []
             sections = [0]
+            has_translation = [False]
             has_breakdown = [False]
 
             def check_emit(_event, _data=None):
@@ -1447,6 +1456,8 @@ class NewsService:
                 for name, data in events:
                     if name != 'extra':
                         sections[0] += 1
+                    if self._is_translation_event(name, data):
+                        has_translation[0] = True
                     if self._is_breakdown_event(name, data):
                         has_breakdown[0] = True
 
@@ -1471,6 +1482,8 @@ class NewsService:
                 record(parser.close())
                 if not sections[0]:
                     raise NewsError('format', '回复不符合分析模板')
+                if not has_translation[0]:
+                    raise NewsError('format', '回复缺少译文')
                 if not has_breakdown[0]:
                     raise NewsError('format', '回复缺少句式拆解')
                 analysis_text = ''.join(parts)

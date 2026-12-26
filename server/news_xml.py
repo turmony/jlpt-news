@@ -10,11 +10,11 @@ from server.news_errors import NewsError
 _FENCE = re.compile(r'```[A-Za-z]*')
 _WRAPPERS = re.compile(r'</?(?:analysis|breakdown|grammar)\s*>')
 _SECTIONS = [
-    ('skeleton', re.compile(r'<skeleton\s*>(.*?)</skeleton\s*>', re.S)),
+    ('translation', re.compile(r'<translation\s*>(.*?)</translation\s*>', re.S)),
     ('chunk', re.compile(r'<chunk\s*>(.*?)</chunk\s*>', re.S)),
     ('item', re.compile(r'<item(\s[^>]*)?>(.*?)</item\s*>', re.S)),
 ]
-_OPENERS = re.compile(r'<(?:skeleton|chunk|item)(?:\s[^>]*)?>')
+_OPENERS = re.compile(r'<(?:translation|chunk|item)(?:\s[^>]*)?>')
 _RELATED = re.compile(r'''\brelated\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))''', re.I)
 _LEVELS = {'N1', 'N2', 'N3', 'N4', 'N5'}
 _ENTITIES = (('&lt;', '<'), ('&gt;', '>'), ('&quot;', '"'), ('&apos;', "'"), ('&amp;', '&'))
@@ -72,14 +72,10 @@ class AnalysisParser:
                 continue
             self._note_extra(self._buf[:m.start()])
             self._buf = self._buf[m.end():]
-            if kind == 'skeleton':
-                body = m.group(1)
-                item = {
-                    'jp': _field(body, 'jp'),
-                    'zh': _field(body, 'zh'),
-                }
-                if any(item.values()):
-                    events.append(('skeleton', item))
+            if kind == 'translation':
+                text = _unescape(m.group(1).strip())
+                if text:
+                    events.append(('translation', {'text': text}))
             elif kind == 'chunk':
                 body = m.group(1)
                 item = {

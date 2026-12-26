@@ -1137,61 +1137,35 @@
 .news-panel-section h3 { margin: 16px 0 4px; color: var(--muted); font-size: 13px; font-weight: 600; }
 .news-panel-section:first-child h3 { margin-top: 0; }
 .news-panel-section p { margin: 0; }
-/* Sentence breakdown: 1-line core skeleton + color-coded underlined sentence + compact numbered notes. */
-.news-skeleton {
-  display: flex;
-  align-items: flex-start;
-  gap: 8px;
+/* Sentence breakdown: color-coded underlined sentence + translation below + compact numbered notes. */
+.news-ul-card {
   margin-top: 6px;
-  padding: 9px 11px;
-  border: 1px solid color-mix(in srgb, var(--accent-ink) 28%, transparent);
-  border-radius: 12px;
-  background: var(--accent-soft);
-}
-.news-skeleton[hidden] { display: none; }
-.news-skeleton-tag {
-  flex: 0 0 auto;
-  margin-top: 2px;
-  padding: 1px 7px;
-  border-radius: 999px;
-  background: var(--accent);
-  color: var(--on-accent);
-  font-size: 11.5px;
-  font-weight: 700;
-  line-height: 1.45;
-}
-.news-skeleton-body {
-  flex: 1 1 auto;
-  min-inline-size: 0;
-  display: flex;
-  flex-direction: column;
-  gap: 2px;
-}
-.news-skeleton-jp {
-  font-size: 15.5px;
-  font-weight: 600;
-  line-height: 1.5;
-  color: var(--text);
-}
-.news-skeleton-zh {
-  font-size: 14px;
-  line-height: 1.5;
-  color: var(--accent-ink);
-}
-/* Underline-style breakdown chunks: color-coded single solid underlines + numbered compact notes. */
-.news-ul-sentence {
-  margin-top: 6px !important;
-  padding: 9px 11px;
+  padding: 10px 12px;
   border: 1px solid var(--line);
   border-radius: 12px;
   background: var(--tint);
+}
+.news-ul-card[hidden] { display: none; }
+.news-ul-sentence {
   font-size: 16px;
   line-height: 2.05;
   color: var(--text);
   overflow-wrap: anywhere;
 }
-.news-skeleton:not([hidden]) + .news-ul-sentence { margin-top: 10px !important; }
 .news-ul-sentence[hidden] { display: none; }
+.news-ul-translation {
+  font-size: 15px;
+  line-height: 1.65;
+  color: var(--text);
+  overflow-wrap: anywhere;
+  text-wrap: pretty;
+}
+.news-ul-sentence:not([hidden]) + .news-ul-translation {
+  margin-top: 8px !important;
+  padding-top: 8px;
+  border-top: 1px solid var(--line);
+}
+.news-ul-translation[hidden] { display: none; }
 .news-ul-span,
 .news-ul-note-item { --chunk-c: var(--ul-c0); }
 .news-ul-span[data-color="0"], .news-ul-note-item[data-color="0"] { --chunk-c: var(--ul-c0); }

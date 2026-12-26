@@ -26,7 +26,7 @@ HAVE_FUGASHI = importlib.util.find_spec('fugashi') is not None
 ORIGIN = 'http://test.local'
 KEY = 'sk-news-secret-999'
 PASSWORD_HASH = Auth.hash_password('secret')
-ANALYSIS = ['<analysis><breakdown><skele', 'ton><jp>本文がある</jp>', '<zh>有一段正文</zh></skeleton>',
+ANALYSIS = ['<analysis><transla', 'tion>视频之前的正文。</translation><breakdown>',
             '<chunk><phrase>動画の前の</phrase>', '<role>定语 → 本文</role><note>视频之前的。</note></chunk></breakdown>',
             '<grammar><item><form>〜おそれがある</form><level>N2</level><brief>可能</brief>',
             '<connection>名词+の</connection><usage>表示担心</usage></item>',
@@ -571,9 +571,9 @@ class AnalyzeTests(NewsHTTPBase):
         self.login()
         events = self.sse('/api/news/analyze', self.analyze_body())
         names = [e for e, _ in events]
-        self.assertEqual([n for n in names if n != 'progress'], ['skeleton', 'chunk', 'grammar', 'done'])
-        ev = dict((n, d) for n, d in events if n in ('skeleton', 'chunk', 'done'))
-        self.assertEqual(ev['skeleton'], {'jp': '本文がある', 'zh': '有一段正文'})
+        self.assertEqual([n for n in names if n != 'progress'], ['translation', 'chunk', 'grammar', 'done'])
+        ev = dict((n, d) for n, d in events if n in ('translation', 'chunk', 'done'))
+        self.assertEqual(ev['translation'], {'text': '视频之前的正文。'})
         self.assertEqual(ev['chunk']['role'], '定语 → 本文')
         grammar = [d for n, d in events if n == 'grammar']
         self.assertEqual(len(grammar), 1)
@@ -586,7 +586,7 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertNotIn('选中部分', user)
 
     def test_analyze_takes_sentence_from_body(self):
-        self.use(script=[('chunks', ['<analysis><breakdown><skeleton><jp>雨だった</jp><zh>下雨了</zh></skeleton></breakdown></analysis>'], 0)])
+        self.use(script=[('chunks', ['<analysis><translation>昨晚下雨了。</translation><breakdown><chunk><phrase>雨だった</phrase><role>谓语</role><note>下雨了</note></chunk></breakdown></analysis>'], 0)])
         self.login()
         paragraph = '第一句。\n「ゆうべは雨だった」と彼は言った。'
         tokens = ['「', 'ゆうべ', 'は', '雨', 'だった', '」']
@@ -598,10 +598,10 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertIn('选中部分：\nゆうべは', user)
 
     def test_analyze_whole_sentence_has_no_selection(self):
-        self.use(script=[('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>图片说明</zh></skeleton></breakdown></analysis>'], 0)])
+        self.use(script=[('chunks', ['<analysis><translation>图片说明。</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0)])
         self.login()
         events = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual([n for n, _ in events if n != 'progress'], ['skeleton', 'done'])
+        self.assertEqual([n for n, _ in events if n != 'progress'], ['translation', 'chunk', 'done'])
         user = self.fake.requests[0]['messages'][-1]['content']
         self.assertIn('動画の前の本文。', user)
         self.assertNotIn('选中部分', user)
@@ -613,40 +613,46 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(events[-2], ('extra', {'text': '完全没有标签的回答'}))
         self.assertEqual(events[-1][1]['stage'], 'format')
 
-    def test_missing_breakdown_is_format_error_not_cached_and_broken_cache_replays_miss(self):
-        no_bd = '<analysis><grammar><item related="false"><form>〜ている</form><level>N4</level><brief>持续</brief><connection>Vて</connection><usage>持续</usage></item></grammar></analysis>'
+    def test_missing_translation_or_breakdown_is_format_error_not_cached_and_broken_cache_replays_miss(self):
+        no_tr = '<analysis><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'
+        no_bd = '<analysis><translation>仅有译文</translation><grammar><item related="false"><form>〜ている</form><level>N4</level><brief>持续</brief><connection>Vて</connection><usage>持续</usage></item></grammar></analysis>'
         self.use(script=[
+            ('chunks', [no_tr], 0),
             ('chunks', [no_bd], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>正确主干</zh></skeleton></breakdown></analysis>'], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>修复主干</zh></skeleton></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>正确译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>修复译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
         ])
         self.login()
-        events = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(events[-1][0], 'error')
-        self.assertEqual((events[-1][1]['stage'], events[-1][1]['reason']), ('format', '回复缺少句式拆解'))
+        events_no_tr = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(events_no_tr[-1][0], 'error')
+        self.assertEqual((events_no_tr[-1][1]['stage'], events_no_tr[-1][1]['reason']), ('format', '回复缺少译文'))
+
+        events_no_bd = self.sse('/api/news/analyze', self.analyze_body())
+        self.assertEqual(events_no_bd[-1][0], 'error')
+        self.assertEqual((events_no_bd[-1][1]['stage'], events_no_bd[-1][1]['reason']), ('format', '回复缺少句式拆解'))
 
         ok = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(ok)['skeleton']['zh'], '正确主干')
-        self.assertEqual(len(self.fake.requests), 2)
+        self.assertEqual(dict(ok)['translation']['text'], '正确译文')
+        self.assertEqual(len(self.fake.requests), 3)
 
         # Simulate a legacy broken cache entry lacking <breakdown>: replay misses and re-fetches.
         cache_key = self.svc._analysis_cache_key('codebuddy', 'DeepSeek-Flash', 'low', self.PARAGRAPH, self.SENTENCE, '')
         self.svc.store.analysis_put(cache_key, no_bd)
         repaired = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(repaired)['skeleton']['zh'], '修复主干')
-        self.assertEqual(len(self.fake.requests), 3)
+        self.assertEqual(dict(repaired)['translation']['text'], '修复译文')
+        self.assertEqual(len(self.fake.requests), 4)
 
     def test_whole_sentence_caches_breakdown_and_replays_cleanly(self):
-        body_xml = '<analysis><breakdown><skeleton><jp>本文</jp><zh>完整主干</zh></skeleton></breakdown></analysis>'
+        body_xml = '<analysis><translation>完整译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'
         self.use(script=[('chunks', [body_xml], 0)])
         self.login()
         live = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual([n for n, _ in live if n != 'progress'], ['skeleton', 'done'])
-        self.assertEqual(dict(live)['skeleton']['zh'], '完整主干')
+        self.assertEqual([n for n, _ in live if n != 'progress'], ['translation', 'chunk', 'done'])
+        self.assertEqual(dict(live)['translation']['text'], '完整译文')
 
         cached = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual([n for n, _ in cached], ['skeleton', 'done'])
-        self.assertEqual(dict(cached)['skeleton']['zh'], '完整主干')
+        self.assertEqual([n for n, _ in cached], ['translation', 'chunk', 'done'])
+        self.assertEqual(dict(cached)['translation']['text'], '完整译文')
         self.assertEqual(len(self.fake.requests), 1)
 
     def test_article_context_two_tier_builder_and_validation(self):
@@ -675,7 +681,7 @@ class AnalyzeTests(NewsHTTPBase):
 
         # HTTP validation & propagation on /analyze and /ask.
         self.use(script=[
-            ('chunks', ['<analysis><breakdown><skeleton><jp>このちゃん、ありがとう</jp><zh>谢谢好花</zh></skeleton></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>谢谢好花</translation><breakdown><chunk><phrase>このちゃん、ありがとう</phrase><role>感叹</role><note>谢谢好花</note></chunk></breakdown></analysis>'], 0),
             ('chunks', ['这是松田好花的昵称。'], 0),
         ])
         self.login()
@@ -684,12 +690,12 @@ class AnalyzeTests(NewsHTTPBase):
         body = {'paragraph': headline, 'tokens': list(headline), 'start': None, 'end': None,
                 'paragraphs': paras, 'paragraph_index': 0}
         ev = self.sse('/api/news/analyze', body)
-        self.assertEqual(dict(ev)['skeleton']['zh'], '谢谢好花')
+        self.assertEqual(dict(ev)['translation']['text'], '谢谢好花')
         user = self.fake.requests[0]['messages'][-1]['content']
         self.assertIn('<context>', user)
         self.assertIn('日向坂46の松田好花さんのことだ。', user)
 
-        ask_ev = self.sse('/api/news/ask', {**body, 'analysis': '<skeleton><jp>このちゃん</jp><zh>谢谢好花</zh></skeleton>',
+        ask_ev = self.sse('/api/news/ask', {**body, 'analysis': '<translation>谢谢好花</translation>',
                                             'history': [], 'question': 'このちゃん是谁？'})
         self.assertEqual(ask_ev[-1][0], 'done')
         self.assertIn('日向坂46の松田好花さんのことだ。', self.fake.requests[1]['messages'][0]['content'])
@@ -709,9 +715,9 @@ class AnalyzeTests(NewsHTTPBase):
         ]
         self.use(script=[
             ('chunks', ANALYSIS, 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>整句主干</zh></skeleton></breakdown></analysis>'], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>高思考主干</zh></skeleton></breakdown></analysis>'], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>Pro模型主干</zh></skeleton></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>整句译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>高思考译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>Pro模型译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
         ], models=models)
         self.login()
 
@@ -725,27 +731,27 @@ class AnalyzeTests(NewsHTTPBase):
         # Different selection (whole sentence) misses cache.
         whole = self.sse('/api/news/analyze', self.analyze_body())
         self.assertEqual(len(self.fake.requests), 2)
-        self.assertEqual(dict(whole)['skeleton']['zh'], '整句主干')
+        self.assertEqual(dict(whole)['translation']['text'], '整句译文')
 
         # Changing thinking effort misses cache.
         self.json('/api/news/settings', {'effort': 'high'})
         high = self.sse('/api/news/analyze', self.analyze_body(0, 1))
         self.assertEqual(len(self.fake.requests), 3)
-        self.assertEqual(dict(high)['skeleton']['zh'], '高思考主干')
+        self.assertEqual(dict(high)['translation']['text'], '高思考译文')
 
         # Changing model misses cache.
         self.json('/api/news/settings', {'model': 'DeepSeek-V4-Pro'})
         pro = self.sse('/api/news/analyze', self.analyze_body(0, 1))
         self.assertEqual(len(self.fake.requests), 4)
-        self.assertEqual(dict(pro)['skeleton']['zh'], 'Pro模型主干')
+        self.assertEqual(dict(pro)['translation']['text'], 'Pro模型译文')
 
     def test_analyze_failures_are_not_cached_and_cache_expires_after_7_days(self):
         now = [1_800_000_000.0]
         self.use(script=[
             ('chunks', ['完全没有标签的回答'], 0),
-            ('cut_after', ['<analysis><breakdown><skeleton><jp>半截'], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>第一天主干</zh></skeleton></breakdown></analysis>'], 0),
-            ('chunks', ['<analysis><breakdown><skeleton><jp>本文</jp><zh>第八天主干</zh></skeleton></breakdown></analysis>'], 0),
+            ('cut_after', ['<analysis><translation>半截'], 0),
+            ('chunks', ['<analysis><translation>第一天译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
+            ('chunks', ['<analysis><translation>第八天译文</translation><breakdown><chunk><phrase>本文</phrase><role>核心</role><note>正文</note></chunk></breakdown></analysis>'], 0),
         ])
         self.svc.store.now = lambda: now[0]
         self.login()
@@ -756,19 +762,19 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual((err2[0], err2[1]['stage']), ('error', 'stream'))
 
         day1 = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(day1)['skeleton']['zh'], '第一天主干')
+        self.assertEqual(dict(day1)['translation']['text'], '第一天译文')
         self.assertEqual(len(self.fake.requests), 3)
 
         # Within 7 days: served from cache.
         now[0] += ANALYSIS_TTL - 10
         cached = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(cached)['skeleton']['zh'], '第一天主干')
+        self.assertEqual(dict(cached)['translation']['text'], '第一天译文')
         self.assertEqual(len(self.fake.requests), 3)
 
         # After 7 days: cache expired, calls hub again.
         now[0] += 20
         day8 = self.sse('/api/news/analyze', self.analyze_body())
-        self.assertEqual(dict(day8)['skeleton']['zh'], '第八天主干')
+        self.assertEqual(dict(day8)['translation']['text'], '第八天译文')
         self.assertEqual(len(self.fake.requests), 4)
 
     def test_bad_selection_bodies_are_400(self):
@@ -814,7 +820,7 @@ class AnalyzeTests(NewsHTTPBase):
         self.assertEqual(self.json('/api/news/ask', empty, status=400)['error']['reason'], '句子无效')
         # The limits themselves are allowed.
         ok = self.analyze_body(paragraph='あ' * 4000, tokens=['あ'] * 400)
-        self.use(script=[('chunks', ['<analysis><breakdown><skeleton><jp>あ</jp><zh>啊</zh></skeleton></breakdown></analysis>'], 0)])
+        self.use(script=[('chunks', ['<analysis><translation>啊</translation><breakdown><chunk><phrase>あ</phrase><role>核心</role><note>啊</note></chunk></breakdown></analysis>'], 0)])
         self.assertEqual(self.sse('/api/news/analyze', ok)[-1][0], 'done')
         self.assertEqual(self.json('/api/news/ask', {**ok, 'analysis': '', 'history': [], 'question': 'x' * 501},
                                    status=400)['error']['stage'], 'client')
@@ -951,7 +957,7 @@ class StageErrorTests(NewsHTTPBase):
             ('model', [('status', 429, {'error': {'message': 'rate limited'}})], {}),
             ('model', [('status', 404, {'error': {'message': 'model not found'}})], {}),
             ('model', [('sse', ['data: {"error": {"code": 10605, "message": "queue"}}\n\n'])], {}),
-            ('stream', [('cut_after', ['<skeleton><jp>半'], 0)], {}),
+            ('stream', [('cut_after', ['<translation>半'], 0)], {}),
             ('model', [('silent', 2)], {}),
             ('format', [('chunks', ['没有标签'], 0)], {}),
         ]

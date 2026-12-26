@@ -6,11 +6,8 @@ from server.news_prompts import (ANALYSIS_TEMPLATE, GLOSS_TEMPLATE, analysis_mes
 from server.news_xml import AnalysisParser, parse_gloss
 
 SAMPLE_ANALYSIS = '''<analysis>
+  <translation>天空一下子放晴了。</translation>
   <breakdown>
-    <skeleton>
-      <jp>空が晴れた</jp>
-      <zh>天空放晴了</zh>
-    </skeleton>
     <chunk>
       <phrase>一気に</phrase>
       <role>程度 → 晴れた</role>
@@ -53,8 +50,8 @@ def parse_all(text, step=None):
 class AnalysisParserTests(unittest.TestCase):
     def test_events_emit_as_soon_as_each_section_closes(self):
         ev = parse_all(SAMPLE_ANALYSIS, 7)
-        self.assertEqual([e[0] for e in ev], ['skeleton', 'chunk', 'grammar', 'grammar'])
-        self.assertEqual(ev[0][1], {'jp': '空が晴れた', 'zh': '天空放晴了'})
+        self.assertEqual([e[0] for e in ev], ['translation', 'chunk', 'grammar', 'grammar'])
+        self.assertEqual(ev[0][1], {'text': '天空一下子放晴了。'})
         self.assertEqual(ev[1][1], {
             'phrase': '一気に',
             'role': '程度 → 晴れた',
@@ -66,23 +63,24 @@ class AnalysisParserTests(unittest.TestCase):
 
     def test_event_is_emitted_before_stream_ends(self):
         p = AnalysisParser()
-        self.assertEqual(p.feed('<analysis><breakdown><skeleton><jp>空が晴れた</jp><zh>放晴'), [])
-        self.assertEqual(p.feed('</zh></skeleton><gram'), [('skeleton', {'jp': '空が晴れた', 'zh': '放晴'})])
+        self.assertEqual(p.feed('<analysis><translation>天空放晴'), [])
+        self.assertEqual(p.feed('了</translation><gram'), [('translation', {'text': '天空放晴了'})])
 
     def test_missing_confusable_is_fine(self):
-        text = ('<analysis><breakdown><skeleton><jp>晴れた</jp><zh>放晴了</zh></skeleton></breakdown>'
+        text = ('<analysis><translation>放晴了</translation><breakdown>'
+                '<chunk><phrase>晴れた</phrase><role>谓语</role><note>放晴了</note></chunk></breakdown>'
                 '<grammar><item><form>〜た</form>'
                 '<level>N5</level><brief>过去</brief><connection>c</connection><usage>u</usage>'
                 '</item></grammar></analysis>')
         ev = parse_all(text, 5)
-        self.assertEqual([e[0] for e in ev], ['skeleton', 'grammar'])
-        self.assertEqual(ev[1][1]['confusable'], '')
-        self.assertFalse(ev[1][1]['related'])
+        self.assertEqual([e[0] for e in ev], ['translation', 'chunk', 'grammar'])
+        self.assertEqual(ev[2][1]['confusable'], '')
+        self.assertFalse(ev[2][1]['related'])
 
     def test_text_outside_tags_goes_to_extra(self):
-        text = '好的，如下：\n<analysis><breakdown><skeleton><jp>晴れた</jp><zh>放晴</zh></skeleton></breakdown>多余的话\n</analysis>\n以上。'
+        text = '好的，如下：\n<analysis><translation>放晴</translation>多余的话\n</analysis>\n以上。'
         ev = parse_all(text, 4)
-        self.assertEqual(ev[0], ('skeleton', {'jp': '晴れた', 'zh': '放晴'}))
+        self.assertEqual(ev[0], ('translation', {'text': '放晴'}))
         extras = [e for e in ev if e[0] == 'extra']
         self.assertEqual(len(extras), 1)
         self.assertIn('好的，如下：', extras[0][1]['text'])
@@ -92,16 +90,16 @@ class AnalysisParserTests(unittest.TestCase):
 
     def test_no_extra_when_only_wrappers_and_whitespace(self):
         ev = parse_all('```xml\n' + SAMPLE_ANALYSIS + '\n```\n', 9)
-        self.assertEqual([e[0] for e in ev], ['skeleton', 'chunk', 'grammar', 'grammar'])
+        self.assertEqual([e[0] for e in ev], ['translation', 'chunk', 'grammar', 'grammar'])
 
     def test_fenced_and_unescaped_xml_still_parses(self):
-        text = '```xml\n<analysis><breakdown><skeleton><jp>A & B</jp><zh>A & B <注></zh></skeleton></breakdown></analysis>\n```'
-        self.assertEqual(parse_all(text)[0], ('skeleton', {'jp': 'A & B', 'zh': 'A & B <注>'}))
-        self.assertEqual(parse_all(text, 3)[0], ('skeleton', {'jp': 'A & B', 'zh': 'A & B <注>'}))
+        text = '```xml\n<analysis><translation>A & B <注></translation></analysis>\n```'
+        self.assertEqual(parse_all(text)[0], ('translation', {'text': 'A & B <注>'}))
+        self.assertEqual(parse_all(text, 3)[0], ('translation', {'text': 'A & B <注>'}))
 
     def test_standard_entities_are_unescaped(self):
-        ev = parse_all('<skeleton><jp>x</jp><zh>a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos; &amp;lt;</zh></skeleton>')
-        self.assertEqual(ev[0][1]['zh'], 'a & b <c> "d" \'e\' &lt;')
+        ev = parse_all('<translation>a &amp; b &lt;c&gt; &quot;d&quot; &apos;e&apos; &amp;lt;</translation>')
+        self.assertEqual(ev[0][1]['text'], 'a & b <c> "d" \'e\' &lt;')
 
     def test_bad_level_blanked(self):
         for lvl, want in (('N6', ''), ('n3', 'N3'), ('中级', ''), (' N1 ', 'N1'), ('N5、N4', '')):
@@ -122,12 +120,12 @@ class AnalysisParserTests(unittest.TestCase):
         self.assertFalse(rel(' related="yes"'))
 
     def test_values_are_stripped(self):
-        ev = parse_all('<skeleton><jp>\n  空が晴れた \n</jp><zh> 放晴 </zh></skeleton>')
-        self.assertEqual(ev[0], ('skeleton', {'jp': '空が晴れた', 'zh': '放晴'}))
+        ev = parse_all('<translation>\n  放晴了 \n</translation>')
+        self.assertEqual(ev[0], ('translation', {'text': '放晴了'}))
 
     def test_unterminated_section_at_close_goes_to_extra(self):
-        ev = parse_all('<analysis><breakdown><skeleton><jp>晴れた</jp><zh>放晴</zh></skeleton></breakdown><grammar><item><form>〜た</form><lev', 6)
-        self.assertEqual(ev[0], ('skeleton', {'jp': '晴れた', 'zh': '放晴'}))
+        ev = parse_all('<analysis><translation>放晴</translation><grammar><item><form>〜た</form><lev', 6)
+        self.assertEqual(ev[0], ('translation', {'text': '放晴'}))
         self.assertEqual(ev[-1][0], 'extra')
         self.assertIn('<form>〜た</form>', ev[-1][1]['text'])
         self.assertNotIn('<grammar>', ev[-1][1]['text'])
@@ -143,14 +141,14 @@ class AnalysisParserTests(unittest.TestCase):
             self.assertIn('<level>N5</level>', ev[2][1]['text'])
             self.assertNotIn('<form>B</form>', ev[2][1]['text'])
 
-    def test_unterminated_skeleton_and_chunk_do_not_swallow_next(self):
-        text = ('<skeleton><jp>r</jp><chunk><phrase>P1</phrase><role>R1</role><note>N1</note></chunk>'
-                '<skeleton><jp>s</jp><zh>z</zh></skeleton>')
+    def test_unterminated_translation_and_chunk_do_not_swallow_next(self):
+        text = ('<translation>未闭合<chunk><phrase>P1</phrase><role>R1</role><note>N1</note></chunk>'
+                '<translation>完整译文</translation>')
         for step in (None, 2):
             ev = parse_all(text, step)
-            self.assertEqual([e[0] for e in ev], ['chunk', 'skeleton', 'extra'], step)
-            self.assertEqual(ev[1][1], {'jp': 's', 'zh': 'z'})
-            self.assertIn('<jp>r</jp>', ev[2][1]['text'])
+            self.assertEqual([e[0] for e in ev], ['chunk', 'translation', 'extra'], step)
+            self.assertEqual(ev[1][1], {'text': '完整译文'})
+            self.assertIn('未闭合', ev[2][1]['text'])
         ev = parse_all('<chunk><phrase>half<item><form>B</form></item>', 4)
         self.assertEqual([e[0] for e in ev], ['grammar', 'extra'])
         self.assertIn('half', ev[1][1]['text'])
@@ -166,11 +164,8 @@ class AnalysisParserTests(unittest.TestCase):
 
     def test_breakdown_streams_cleanly_without_extra(self):
         text = '''<analysis>
+  <translation>明年在东京举办的国际会议吸引了众多关注。</translation>
   <breakdown>
-    <skeleton>
-      <jp>国際会議が関心を集めている</jp>
-      <zh>国际会议吸引了关注</zh>
-    </skeleton>
     <chunk>
       <phrase>来年東京で開かれる</phrase>
       <role>定语 → 国際会議</role>
@@ -194,8 +189,8 @@ class AnalysisParserTests(unittest.TestCase):
 </analysis>'''
         for step in (None, 5, 11):
             ev = parse_all(text, step)
-            self.assertEqual([e[0] for e in ev], ['skeleton', 'chunk', 'chunk', 'grammar'], step)
-            self.assertEqual(ev[0][1], {'jp': '国際会議が関心を集めている', 'zh': '国际会议吸引了关注'})
+            self.assertEqual([e[0] for e in ev], ['translation', 'chunk', 'chunk', 'grammar'], step)
+            self.assertEqual(ev[0][1], {'text': '明年在东京举办的国际会议吸引了众多关注。'})
             self.assertEqual(ev[1][1], {
                 'phrase': '来年東京で開かれる',
                 'role': '定语 → 国際会議',
@@ -203,8 +198,8 @@ class AnalysisParserTests(unittest.TestCase):
             })
 
     def test_empty_breakdown_blocks_produce_no_events(self):
-        self.assertEqual(parse_all('<analysis><breakdown></breakdown></analysis>'), [])
-        self.assertEqual(parse_all('<analysis><breakdown><skeleton></skeleton><chunk></chunk></breakdown></analysis>'), [])
+        self.assertEqual(parse_all('<analysis><translation>  </translation><breakdown></breakdown></analysis>'), [])
+        self.assertEqual(parse_all('<analysis><breakdown><chunk></chunk></breakdown></analysis>'), [])
 
 
 class ParseGlossTests(unittest.TestCase):
@@ -229,14 +224,14 @@ class ParseGlossTests(unittest.TestCase):
 class PromptTests(unittest.TestCase):
     def test_templates_contain_no_sample_sentence(self):
         self.assertNotIn('台風', ANALYSIS_TEMPLATE)
-        self.assertNotIn('<translation>', ANALYSIS_TEMPLATE)
+        self.assertIn('<translation>', ANALYSIS_TEMPLATE)
+        self.assertNotIn('<skeleton>', ANALYSIS_TEMPLATE)
         self.assertNotIn('<selection>', ANALYSIS_TEMPLATE)
         self.assertNotIn('<particles>', ANALYSIS_TEMPLATE)
         self.assertNotIn('<voices>', ANALYSIS_TEMPLATE)
         self.assertIn('<breakdown>', ANALYSIS_TEMPLATE)
-        self.assertIn('<skeleton>', ANALYSIS_TEMPLATE)
         self.assertIn('<chunk>', ANALYSIS_TEMPLATE)
-        self.assertIn('`<breakdown>` 必填且应优先输出', ANALYSIS_TEMPLATE)
+        self.assertIn('`<translation>` 和 `<breakdown>` 均为必填', ANALYSIS_TEMPLATE)
         self.assertIn('最多只输出 1 个', ANALYSIS_TEMPLATE)
         self.assertIn('<meaning>', GLOSS_TEMPLATE)
         self.assertIn('标签之外不写任何内容', ANALYSIS_TEMPLATE)

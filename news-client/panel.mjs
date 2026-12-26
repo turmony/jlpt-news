@@ -1,6 +1,6 @@
 // The whole-sentence analysis panel on the news page: underline-style sentence breakdown
-// (core skeleton + color-coded underlined chunks), optional single core grammar item (with
-// Kanzen N4–N1 sync), and a Gemini-style follow-up conversation about the sentence.
+// (color-coded underlined sentence + translation directly below + numbered chunks), optional
+// single core grammar item (with Kanzen N4–N1 sync), and a Gemini-style follow-up conversation.
 // Listens to jlpt:select-sentence {sentenceId} on document; header offers ‹ 上一句 / 下一句 ›
 // navigation in reading order.
 //
@@ -507,14 +507,17 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
   function createBreakdownView(sentenceText) {
     const breakdown = section('news-panel-breakdown', '句式拆解');
     breakdown.hidden = true;
-    const skeletonBox = node('div', 'news-skeleton');
-    skeletonBox.hidden = true;
+    const cardEl = node('div', 'news-ul-card');
+    cardEl.hidden = true;
     const lineEl = node('p', 'news-ul-sentence');
     lineEl.lang = 'ja';
     lineEl.hidden = true;
+    const translationEl = node('p', 'news-ul-translation');
+    translationEl.hidden = true;
+    cardEl.append(lineEl, translationEl);
     const noteList = node('ol', 'news-ul-notes');
     noteList.setAttribute('role', 'list');
-    breakdown.append(skeletonBox, lineEl, noteList);
+    breakdown.append(cardEl, noteList);
 
     const rawChunks = [];
     const spanMap = new Map();
@@ -578,9 +581,15 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
         if (pos < sentenceText.length) nodes.push(sentenceText.slice(pos));
         lineEl.replaceChildren(...nodes);
         lineEl.hidden = false;
+        cardEl.hidden = false;
+      } else if (sentenceText && (!translationEl.hidden || items.length)) {
+        lineEl.replaceChildren(sentenceText);
+        lineEl.hidden = false;
+        cardEl.hidden = false;
       } else {
         lineEl.replaceChildren();
         lineEl.hidden = true;
+        cardEl.hidden = translationEl.hidden;
       }
 
       const rows = items.map(item => {
@@ -616,21 +625,16 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
 
     return {
       block: breakdown,
-      setSkeleton(data) {
-        const jp = (data.jp || '').trim();
-        const zh = (data.zh || '').trim();
-        if (!jp && !zh) return;
-        skeletonBox.replaceChildren();
-        skeletonBox.append(node('span', 'news-skeleton-tag', '主干'));
-        const content = node('div', 'news-skeleton-body');
-        if (jp) {
-          const jpEl = node('span', 'news-skeleton-jp', jp);
-          jpEl.lang = 'ja';
-          content.append(jpEl);
+      setTranslation(rawText) {
+        const text = (rawText || '').trim();
+        if (!text) return;
+        translationEl.textContent = text;
+        translationEl.hidden = false;
+        if (sentenceText && lineEl.hidden) {
+          lineEl.replaceChildren(sentenceText);
+          lineEl.hidden = false;
         }
-        if (zh) content.append(node('span', 'news-skeleton-zh', zh));
-        skeletonBox.append(content);
-        skeletonBox.hidden = false;
+        cardEl.hidden = false;
         breakdown.hidden = false;
       },
       addChunk(data) {
@@ -657,7 +661,8 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
 
     const sentence = marker.sentence(sentenceId);
     const currentSentenceText = sentence.tokens.map(token => token.s).join('');
-    const getSentenceCtx = () => ({sentence: currentSentenceText, translation: ''});
+    let currentTranslationText = '';
+    const getSentenceCtx = () => ({sentence: currentSentenceText, translation: currentTranslationText});
     const breakdown = createBreakdownView(currentSentenceText);
     const grammar = section('news-panel-grammar', '核心语法');
     grammar.hidden = true;
@@ -673,8 +678,9 @@ export function mountPanel(layer, marker, {onOpen = null} = {}) {
 
     const handlers = {
       progress(data) { progress.textContent = data.text; },
-      skeleton(data) {
-        breakdown.setSkeleton(data);
+      translation(data) {
+        currentTranslationText = (data.text || '').trim();
+        breakdown.setTranslation(currentTranslationText);
       },
       chunk(data) {
         breakdown.addChunk(data);
